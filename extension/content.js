@@ -15,7 +15,7 @@
   if (document.contentType && !/html|xml/.test(document.contentType)) return;
 
   const THEME = {mode: 1, brightness: 100, contrast: 100, sepia: 0, grayscale: 0};
-  const MODEL_VERSION = 7;
+  const MODEL_VERSION = 8;
   const SITE_KEY = 'site:' + HOST;
   const DARK_THRESHOLD = (d) => (d.bgL < 0.45 && d.darkFrac > 0.6 && (d.textL === 0 || d.textL > 0.55)) ||
     // a page painted dark by a gradient on <html>/<body>, with no background colour of its own
@@ -168,8 +168,10 @@
     // logo is adapted instead (neutral dark ink turns light, brand colours stay); an image without such ink is left
     // as it is by the adaptation itself. Only when the head gives adapting a real chance, and not for a dark badge
     // with white text in it (a black oval logo): that already reads on a dark page, flipped it becomes a light blob
-    if (t === 'keep' && f && (kind === 'img' || kind === 'bg') && (r.role === 'logo' || r.role === 'text') && p[2] >= 0.15 &&
-        r.ulL >= 0.5 && r.udL < 0.4 && f[33] >= 0.1 && f[32] < 0.03 && f[27] >= 0.2 && f[34] < 0.5) return 'adapt:keep';
+    // dark ink (combined neutral + dark chromatic navy/brown/forest wordmarks) on transparency kept on a light surface that turns dark
+    const hasDarkInk = f && (f[33] + (f[41] || 0)) >= 0.08;
+    if (t === 'keep' && hasDarkInk && (kind === 'img' || kind === 'bg') && (r.role === 'logo' || r.role === 'text') && p[2] >= 0.12 &&
+        r.ulL >= 0.5 && r.udL < 0.4 && f[32] < 0.03 && f[27] >= 0.2 && f[34] < 0.5) return 'adapt:keep';
     // a large light picture (a pale hero wash, light beams, a decorative supergraphic) kept as it is under text the
     // dark palette turns light leaves that text unreadable: it goes dark with the page instead. A CSS background is
     // removed when the head gives that a real chance, anything else gets the hue-preserving inversion
@@ -267,7 +269,7 @@
       const r = Array.isArray(res) ? res[i] : null;
       if (!r || !r.thumb || !r.f) return;
       rec.f = r.f;
-      items.push({f: r.f, thumb: r.thumb, ul: rec.under, ud: darkLab(rec.surf)});
+      items.push({f: r.f, thumb: r.thumb, thumb64: r.thumb64 || null, ul: rec.under, ud: darkLab(rec.surf)});
       idx.push(i);
     });
     const out = items.length ? await send({type: 'classify', items, ctx: ctxVec}) : null;
@@ -518,7 +520,7 @@
   function markOf(el) { let k = el.getAttribute('data-nadir-icon'); if (!k) { k = String(++iconN); el.setAttribute('data-nadir-icon', k); } return k; }
   const sel = (k, ps) => `[data-nadir-icon="${k}"][data-nadir-icon="${k}"][data-nadir-icon="${k}"]${ps || ''}`;
   function scanIcons() {
-    const masks = [], contents = [];
+    const masks = [], contents = [], cssBars = [], cssChevrons = [];
     const all = document.body ? document.body.getElementsByTagName('*') : [];
     for (let i = 0; i < all.length && i < 8000; i++) {
       const el = all[i];
@@ -532,9 +534,25 @@
           r = pr; host = el.parentElement.childElementCount === 1 ? el.parentElement : null;
         }
       }
-      if (r.width > 400 || r.height > 160 || (r.width < 4 && r.height < 4 && el.childElementCount === 0 && !el.firstChild)) continue;
+      if (r.width > 400 || r.height > 160 || (r.width < 1 && r.height < 1 && el.childElementCount === 0 && !el.firstChild)) continue;
       const cs = getComputedStyle(el);
       if (maskOf(cs)) masks.push([el, '']); // a mask can be a whole wordmark, not just an icon
+      // v3: CSS-drawn hamburger bars (thin empty dark bars inside buttons/headers/nav)
+      if (el.childElementCount === 0 && !el.textContent.trim() && r.width >= 10 && r.width <= 42 && r.height >= 1 && r.height <= 5 &&
+          el.closest && el.closest('button, a, header, nav, [role="button"]')) {
+        cssBars.push([el, '']);
+      }
+      // v3: CSS border-triangle (including 4-border triangles with 3 transparent sides) or rotated 2-side border chevron
+      if (el.childElementCount === 0 && !el.textContent.trim() && r.width <= 20 && r.height <= 20 && r.width >= 3 && r.height >= 3) {
+        const painted = ['Top', 'Right', 'Bottom', 'Left'].filter((s) => {
+          const bw = parseFloat(cs['border' + s + 'Width']) || 0;
+          const bc = cs['border' + s + 'Color'] || '';
+          return bw > 0 && !/rgba\([^)]*,\s*0\s*\)|transparent/i.test(bc);
+        }).length;
+        if (painted >= 1 && painted <= 2 && ((cs.width === '0px' && cs.height === '0px') || (painted === 2 && cs.transform && cs.transform !== 'none'))) {
+          cssChevrons.push([el, '']);
+        }
+      }
       if (r.width > 72 || r.height > 72) continue;
       for (const ps of ['::before', '::after']) {
         const p = getComputedStyle(el, ps);
@@ -542,22 +560,78 @@
         if (maskOf(p)) masks.push([el, ps]);
         const u = urlOf(p.content);
         if (u) { const src = new URL(u, location.href).href; contents.push([el, ps, cropKey(src, crop), host, src, crop, r]); }
+        // v3: pseudo-element hamburger bar or chevron
+        const pw = parseFloat(p.width) || 0, ph = parseFloat(p.height) || 0;
+        if ((p.content === '""' || p.content === "''") && pw >= 10 && pw <= 42 && ph >= 1 && ph <= 5 && el.closest && el.closest('button, a, header, nav, [role="button"]')) {
+          cssBars.push([el, ps]);
+        }
+        if ((p.content === '""' || p.content === "''") && pw <= 18 && ph <= 18) {
+          const painted = ['Top', 'Right', 'Bottom', 'Left'].filter((s) => {
+            const bw = parseFloat(p['border' + s + 'Width']) || 0;
+            const bc = p['border' + s + 'Color'] || '';
+            return bw > 0 && !/rgba\([^)]*,\s*0\s*\)|transparent/i.test(bc);
+          }).length;
+          if (painted >= 1 && painted <= 2 && ((pw === 0 && ph === 0) || (painted === 2 && p.transform && p.transform !== 'none'))) {
+            cssChevrons.push([el, ps]);
+          }
+        }
       }
     }
-    if (masks.length) {
-      // the original (light-design) ink colour of each mask icon, read once with the engine's sheets off
-      const orig = withLightStyles(() => masks.map(([el, ps]) => getComputedStyle(el, ps || null).backgroundColor));
-      masks.forEach(([el, ps], i) => {
-        const c = /rgba?\(([^)]+)\)/.exec(orig[i]);
-        if (!c) return;
+    if (masks.length || cssBars.length || cssChevrons.length) {
+      // read original light-mode ink colours once with engine sheets disabled
+      const snap = withLightStyles(() => ({
+        masks: masks.map(([el, ps]) => getComputedStyle(el, ps || null).backgroundColor),
+        bars: cssBars.map(([el, ps]) => getComputedStyle(el, ps || null).backgroundColor),
+        chevs: cssChevrons.map(([el, ps]) => {
+          const s = getComputedStyle(el, ps || null);
+          return ['Top', 'Right', 'Bottom', 'Left'].map((side) => [side, parseFloat(s['border' + side + 'Width']) || 0, s['border' + side + 'Color']]);
+        }),
+      }));
+      const parseRgba = (str) => {
+        const c = /rgba?\(([^)]+)\)/.exec(str || '');
+        if (!c) return null;
         const [r, g, b, a = 1] = c[1].split(/[ ,/]+/).filter(Boolean).map(Number);
-        if (!(a > 0.05)) return;
-        const out = map.lookup('text', r, g, b, a);
+        return a > 0.05 ? [r, g, b, a] : null;
+      };
+      masks.forEach(([el, ps], i) => {
+        const rgba = parseRgba(snap.masks[i]);
+        if (!rgba) return;
+        const out = map.lookup('text', ...rgba);
         if (!out) return;
         const k = markOf(el);
         iconRules.set(k + ps, `${sel(k, ps)}{background-color:${out} !important}`);
       });
+      cssBars.forEach(([el, ps], i) => {
+        const rgba = parseRgba(snap.bars[i]);
+        if (!rgba || __nadirOklab(rgba)[0] >= 0.55) return;
+        // Only flip when final rendered dark parent surface is actually dark (L < 0.5)
+        let pL = 0.18;
+        for (let e = el.parentElement; e && e.nodeType === 1; e = e.parentElement) {
+          const pc = parseRgba(getComputedStyle(e).backgroundColor);
+          if (pc && pc[3] >= 0.6) { pL = __nadirOklab(pc)[0]; break; }
+        }
+        if (pL >= 0.5) return;
+        const out = map.lookup('text', ...rgba);
+        if (!out) return;
+        const k = markOf(el);
+        iconRules.set(k + ps + ':bar', `${sel(k, ps)}{background-color:${out} !important}`);
+      });
+      cssChevrons.forEach(([el, ps], i) => {
+        const decls = [];
+        for (const [side, bw, col] of snap.chevs[i]) {
+          if (bw <= 0) continue;
+          const rgba = parseRgba(col);
+          if (!rgba || __nadirOklab(rgba)[0] >= 0.55) continue;
+          const out = map.lookup('text', ...rgba);
+          if (out) decls.push(`border-${side.toLowerCase()}-color:${out} !important`);
+        }
+        if (!decls.length) return;
+        const k = markOf(el);
+        iconRules.set(k + ps + ':chev', `${sel(k, ps)}{${decls.join(';')}}`);
+      });
     }
+    // v3: context-aware elevation & control affordance guard (prevents #ffffff global collision flattening modals/inputs/buttons)
+    scanAffordances();
     const need = [];
     for (const c of contents) {
       const [el, , key, , src, crop, box] = c;
@@ -601,6 +675,52 @@
       (document.head || document.documentElement).appendChild(iconStyle);
     }
     iconStyle.textContent = [...iconRules.values()].join('\n');
+  }
+  function scanAffordances() {
+    if (!document.body || !drOn) return;
+    const parseRgb = (s) => {
+      const m = /rgba?\(\s*([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+))?/.exec(s || '');
+      return m ? [+m[1], +m[2], +m[3], m[4] != null ? +m[4] : 1] : null;
+    };
+    const effDarkBg = (el) => {
+      for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+        const c = parseRgb(getComputedStyle(e).backgroundColor);
+        if (c && c[3] >= 0.7) return c;
+      }
+      return [18, 19, 22, 1];
+    };
+    const targets = document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"], input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea, select, button');
+    let processed = 0;
+    for (const el of targets) {
+      if (el.hasAttribute('data-nadir-aff')) continue;
+      if (++processed > 150) break;
+      const r = el.getBoundingClientRect();
+      if (r.width < 24 || r.height < 18) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || +cs.opacity < 0.2) continue;
+      const bg = parseRgb(cs.backgroundColor);
+      if (!bg || bg[3] < 0.7) continue;
+      const pbg = effDarkBg(el.parentElement);
+      const lab = NadirMap.oklab(bg[0], bg[1], bg[2]);
+      const plab = NadirMap.oklab(pbg[0], pbg[1], pbg[2]);
+      if (lab[0] > 0.36 || Math.abs(lab[0] - plab[0]) >= 0.025) { el.setAttribute('data-nadir-aff', '0'); continue; }
+      // Check ALL four painted border sides so bottom-only/left-only borders are respected
+      let bvis = false;
+      for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+        if ((parseFloat(cs['border' + side + 'Width']) || 0) <= 0) continue;
+        const bc = parseRgb(cs['border' + side + 'Color']);
+        if (bc && bc[3] >= 0.15 && Math.abs(NadirMap.oklab(bc[0], bc[1], bc[2])[0] - plab[0]) >= 0.07) { bvis = true; break; }
+      }
+      if (bvis) { el.setAttribute('data-nadir-aff', '0'); continue; }
+      const isModal = el.tagName === 'DIALOG' || el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true';
+      const lift = isModal ? 0.055 : 0.04;
+      const newL = Math.min(0.42, plab[0] + lift);
+      if (Math.abs(newL - plab[0]) < 0.03) { el.setAttribute('data-nadir-aff', '0'); continue; }
+      const rgb = NadirMap.toRgb(newL, lab[1], lab[2]);
+      el.setAttribute('data-nadir-aff', '1');
+      const k = markOf(el);
+      iconRules.set(k + ':aff', `${sel(k, '')}{background-color:rgb(${rgb[0]},${rgb[1]},${rgb[2]}) !important;border-color:rgba(255,255,255,${isModal ? '0.16' : '0.20'}) !important}`);
+    }
   }
 
   // ---------------- site's own dark theme ----------------
@@ -746,7 +866,7 @@
     await imageStats(page);
     mark('imgstats');
     const slim = {vw: page.vw, vh: page.vh, docH: page.docH, darkness: page.darkness, canvasDark: page.canvasDark, stats: page.stats,
-      tokens: page.tokens, rel: page.rel, images: page.images.map((im) => ({f: im.f, thumb: im.thumb, underTok: im.underTok, w: im.w, h: im.h, kind: im.kind, src: im.src}))};
+      tokens: page.tokens, rel: page.rel, images: page.images.map((im) => ({f: im.f, thumb: im.thumb, thumb64: im.thumb64 || null, underTok: im.underTok, w: im.w, h: im.h, kind: im.kind, src: im.src}))};
     const res = await send({type: 'infer', page: slim});
     if (!res || res.error) throw new Error('inference failed: ' + (res && res.error));
     const entry = {mode: 'model', v: MODEL_VERSION, t: Date.now(), tokens: page.tokens.slice(0, 256).map((t) => ({role: t.role, rgba: t.rgba})),

@@ -14,11 +14,19 @@ function setup() {
   stats.threads = threads;
 }
 function session() {
-  if (!sessionP) { setup(); sessionP = ort.InferenceSession.create(MODEL_URL, {executionProviders: ['wasm'], graphOptimizationLevel: 'all'}); }
+  if (!sessionP) {
+    setup();
+    sessionP = ort.InferenceSession.create(MODEL_URL, {executionProviders: ['wasm'], graphOptimizationLevel: 'all'})
+      .catch((e) => { sessionP = null; throw e; });
+  }
   return sessionP;
 }
 function elemSession() {
-  if (!elemP) { session(); elemP = ort.InferenceSession.create(ELEM_URL, {executionProviders: ['wasm'], graphOptimizationLevel: 'all'}); }
+  if (!elemP) {
+    session();
+    elemP = ort.InferenceSession.create(ELEM_URL, {executionProviders: ['wasm'], graphOptimizationLevel: 'all'})
+      .catch((e) => { elemP = null; throw e; });
+  }
   return elemP;
 }
 function meta() {
@@ -56,14 +64,14 @@ async function infer(page) {
   stats.runs++; stats.ms += ms;
   const res = NadirInfer.decode(page, built, {lab: out.lab.data, alpha_logit: out.alpha_logit.data});
   res.ctx = Array.from(out.ctx.data, (v) => +v.toFixed(5));
-  // every measured image of the page, not only the ones the palette model looked at
-  const {items, idx} = NadirInfer.pageElementItems(page, {lab: out.lab.data});
+  // every measured image of the page, using POST-GUARD dark surfaces (matching ElemNetV3 training)
+  const {items, idx} = NadirInfer.pageElementItems(page, {lab: out.lab.data, guardedLab: res.guardedLab});
   const t1 = performance.now();
   const dec = await classify(items, res.ctx);
   res.elements = {};
-  // the lightness of the surface under each element before and as shown (after the design guards), for the runtime's rules
   idx.forEach((j, k) => { const d = dec[k]; if (d) { d.ulL = items[k].ul[0]; d.udL = res.Ls[items[k].u]; } res.elements[j] = d; });
   delete res.Ls;
+  delete res.guardedLab;
   res.ms = Math.round(ms);
   res.elemMs = Math.round(performance.now() - t1);
   return res;
@@ -71,10 +79,10 @@ async function infer(page) {
 
 async function imgstats(images, shot, dims, dpr, budget) {
   // analysis is bounded: whatever is not done in time is sent without pixel stats (the model handles that)
-  const work = __nadirImageStats(images, {shot, dpr: dpr || 1, bigThumbSize: 0, concurrency: 10});
-  const res = await Promise.race([work, new Promise((r) => setTimeout(() => r(null), budget || 650))]) || images.map((o) => ({stats: o.stats || null, thumb: o.thumb || null}));
+  const work = __nadirImageStats(images, {shot, dpr: dpr || 1, elemThumbSize: 64, bigThumbSize: 0, concurrency: 10});
+  const res = await Promise.race([work, new Promise((r) => setTimeout(() => r(null), budget || 750))]) || images.map((o) => ({stats: o.stats || null, thumb: o.thumb || null, thumb64: o.thumb64 || null}));
   images.forEach((o, i) => { Object.assign(o, res[i]); o.f = dims ? __nadirImageFeatures(o, dims.vw, dims.vh, dims.docH) : null; });
-  return images.map(o => ({stats: o.stats, thumb: o.thumb, f: o.f}));
+  return images.map(o => ({stats: o.stats, thumb: o.thumb, thumb64: o.thumb64, f: o.f}));
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {

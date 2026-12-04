@@ -2,7 +2,7 @@
 // Mirrors train.py collate() for a single page. Works in browsers (offscreen document) and Node (parity tests).
 (function (root) {
   'use strict';
-  const MAX_TOK = 256, MAX_IMG = 32, FT = 49, FI = 41, K = 11, N_CTX = 32;
+  const MAX_TOK = 256, MAX_IMG = 32, FT = 49, FI = 45, K = 11, N_CTX = 32, ELEM_SZ = 64;
   const TREAT = ['keep', 'invert', 'adapt', 'remove'];
   const IMG_ROLES = ['photo', 'illustration', 'diagram', 'logo', 'icon', 'text', 'backdrop', 'avatar', 'ui'];
   const padF = (f) => { const o = new Array(FI).fill(0); for (let i = 0; i < Math.min(FI, f.length); i++) o[i] = Number.isFinite(f[i]) ? f[i] : 0; return o; };
@@ -31,18 +31,26 @@
   };
   const hex = (rgb, a) => '#' + rgb.map(v => v.toString(16).padStart(2, '0')).join('') + (a < 0.999 ? Math.round(a * 255).toString(16).padStart(2, '0') : '');
 
-  function putThumb(dst, j, thumb) { // RGBA bytes (32x32, row-major) -> planar floats
-    if (!thumb || thumb.length !== 4096) return;
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) for (let c = 0; c < 4; c++)
-      dst[j * 4096 + c * 1024 + y * 32 + x] = thumb[(y * 32 + x) * 4 + c] / 255;
+  function putThumb(dst, j, thumb, S) { // RGBA bytes (S x S, row-major) -> planar floats
+    S = S || 32;
+    const plane = S * S, stride = plane * 4;
+    if (!thumb) return;
+    if (thumb.length === stride) {
+      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) for (let c = 0; c < 4; c++)
+        dst[j * stride + c * plane + y * S + x] = thumb[(y * S + x) * 4 + c] / 255;
+    } else if (S === 64 && thumb.length === 4096) {
+      // fallback nearest-2x upscale from 32x32 if 64x64 thumb unavailable
+      for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) for (let c = 0; c < 4; c++)
+        dst[j * stride + c * plane + y * 64 + x] = thumb[((y >> 1) * 32 + (x >> 1)) * 4 + c] / 255;
+    }
   }
 
-  // element head inputs: items [{f, thumb, ul: OKLab under (light), ud: OKLab under (dark)}], ctx Float32Array(32)
+  // element head inputs: items [{f, thumb64|thumb, ul: OKLab under (light), ud: OKLab under (dark)}], ctx Float32Array(32)
   function buildElemInputs(items, ctx) {
     const Kn = Math.max(1, items.length);
-    const e_f = new Float32Array(Kn * FI), e_thumb = new Float32Array(Kn * 4096), ul = new Float32Array(Kn * 3), ud = new Float32Array(Kn * 3);
-    items.forEach((it, k) => { e_f.set(padF(it.f), k * FI); putThumb(e_thumb, k, it.thumb); ul.set(it.ul, k * 3); ud.set(it.ud, k * 3); });
-    return {K: items.length, feeds: {e_f: [e_f, [1, Kn, FI]], e_thumb: [e_thumb, [1, Kn, 4, 32, 32]], under_light: [ul, [1, Kn, 3]],
+    const e_f = new Float32Array(Kn * FI), e_thumb = new Float32Array(Kn * 4 * ELEM_SZ * ELEM_SZ), ul = new Float32Array(Kn * 3), ud = new Float32Array(Kn * 3);
+    items.forEach((it, k) => { e_f.set(padF(it.f), k * FI); putThumb(e_thumb, k, it.thumb64 || it.thumb, ELEM_SZ); ul.set(it.ul, k * 3); ud.set(it.ud, k * 3); });
+    return {K: items.length, feeds: {e_f: [e_f, [1, Kn, FI]], e_thumb: [e_thumb, [1, Kn, 4, ELEM_SZ, ELEM_SZ]], under_light: [ul, [1, Kn, 3]],
       under_dark: [ud, [1, Kn, 3]], ctx: [Float32Array.from(ctx), [1, N_CTX]]}};
   }
   // calibrated decisions: [{t: treatment, p: its probability, role, rp: role probability}]
@@ -59,15 +67,17 @@
     }
     return out;
   }
-  // the page's own images: the dark surface under each one is the palette head's raw output for its surface token
+  // the page's own images: v3 uses POST-GUARD dark surface (guardedLab) when provided, matching ElemNetV3 training
   function pageElementItems(page, out) {
     const toks = page.tokens.slice(0, MAX_TOK), n = toks.length;
     let root = 0; toks.forEach((t, i) => { if (t.f[24] > toks[root].f[24]) root = i; });
     const items = [], idx = [];
     page.images.forEach((im, j) => {
-      if (!im.thumb || im.thumb.length !== 4096 || !im.f) return;
+      const th = im.thumb64 && im.thumb64.length === 4 * ELEM_SZ * ELEM_SZ ? im.thumb64 : (im.thumb && im.thumb.length === 4096 ? im.thumb : null);
+      if (!th || !im.f) return;
       const u = im.underTok != null && im.underTok >= 0 && im.underTok < n ? im.underTok : root;
-      items.push({f: im.f, thumb: im.thumb, ul: [im.f[23], im.f[24] / 4, im.f[25] / 4], ud: Array.from(out.lab.slice(u * 3, u * 3 + 3)), u});
+      const ud = (out.guardedLab && out.guardedLab[u]) ? out.guardedLab[u] : Array.from(out.lab.slice(u * 3, u * 3 + 3));
+      items.push({f: im.f, thumb: im.thumb, thumb64: im.thumb64 || null, ul: [im.f[23], im.f[24] / 4, im.f[25] / 4], ud, u});
       idx.push(j);
     });
     return {items, idx};
@@ -302,7 +312,8 @@
       }
     }
     const colors = toks.map((t, i) => keep.has(i) ? null : hex(outputs[i].rgb, outputs[i].a));
-    return {colors, keep: [...keep], Ls: outputs.map((o) => +o.L.toFixed(3))}; // Ls: the lightness each colour is shown at
+    const guardedLab = outputs.map((o) => oklab(...o.rgb));
+    return {colors, keep: [...keep], Ls: outputs.map((o) => +o.L.toFixed(3)), guardedLab};
   }
 
   const api = {buildInputs, decode, buildElemInputs, decodeElements, pageElementItems, oklab, labToRgb, TREAT, IMG_ROLES, MAX_TOK, MAX_IMG, FI};

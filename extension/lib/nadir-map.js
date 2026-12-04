@@ -120,61 +120,117 @@
     dim: 'filter: brightness(0.88) !important;',
     plate: 'background-color: rgba(255,255,255,0.92) !important; box-shadow: 0 0 0 3px rgba(255,255,255,0.92) !important; border-radius: 4px !important;',
   };
-  // ---------- flat graphics on a white background (logos, icons, diagrams): adapt the image itself ----------
-  // The white background becomes transparent so the page's own dark surface shows through, neutral ink flips to
-  // light, and brand colours keep their hue and are lifted only as far as needed to read on dark.
+  // ---------- flat graphics on a white background or dark ink on transparency: adapt the image itself ----------
+  // v3: supports (1) white-box matting (including tight crops via border-connected flood fill when graphic is flat),
+  // (2) neutral AND dark-chromatic wordmark ink lifting on transparency (e.g. dark navy/brown/forest logos),
+  // while keeping brand hues intact and preserving thin white outlines/knockouts.
   function adaptPixels(d, w, h, info) {
     info = info || {};
     let n = 0, light = 0, sr = 0, sg = 0, sb = 0, ringN = 0;
+    const isNearWhite = (r, g, b) => {
+      const o = oklab(r, g, b);
+      return o[0] > 0.89 && Math.hypot(o[1], o[2]) < 0.045;
+    };
     const ringPx = (p) => {
       const i = p * 4;
       ringN++;
       if (d[i + 3] < 250) return;
       n++;
-      const o = oklab(d[i], d[i + 1], d[i + 2]);
-      if (o[0] > 0.9 && Math.hypot(o[1], o[2]) < 0.04) { light++; sr += d[i]; sg += d[i + 1]; sb += d[i + 2]; }
+      if (isNearWhite(d[i], d[i + 1], d[i + 2])) { light++; sr += d[i]; sg += d[i + 1]; sb += d[i + 2]; }
     };
     for (let x = 0; x < w; x++) { ringPx(x); ringPx((h - 1) * w + x); }
     for (let y = 1; y < h - 1; y++) { ringPx(y * w); ringPx(y * w + w - 1); }
     info.ring = n ? light / n : 0;
-    let bg = null, keepPale = false;
-    if (n && light / n >= 0.5) bg = oklab(sr / light, sg / light, sb / light);
-    else if (n > 0.2 * ringN) { info.why = 'ring'; return false; } // no light background to remove (tight crops touch the edge)
-    else {
-      // on transparency: only worth it when neutral dark ink (wordmark text) would vanish on a dark surface
-      let opq = 0, ink = 0, pale = 0;
+    let bg = null, keepPale = false, floodMask = null;
+    const buildFlood = (bgLab) => {
+      const fm = new Uint8Array(w * h);
+      const q = new Int32Array(w * h);
+      let qh = 0, qt = 0;
+      const trySeed = (p) => {
+        if (fm[p]) return;
+        const i = p * 4;
+        if (d[i + 3] < 250) return;
+        const o = oklab(d[i], d[i + 1], d[i + 2]);
+        if (Math.hypot(o[0] - bgLab[0], o[1] - bgLab[1], o[2] - bgLab[2]) <= 0.14) { fm[p] = 1; q[qt++] = p; }
+      };
+      for (let x = 0; x < w; x++) { trySeed(x); trySeed((h - 1) * w + x); }
+      for (let y = 1; y < h - 1; y++) { trySeed(y * w); trySeed(y * w + w - 1); }
+      while (qh < qt) {
+        const p = q[qh++];
+        const x = p % w, y = (p - x) / w;
+        if (x > 0) trySeed(p - 1);
+        if (x + 1 < w) trySeed(p + 1);
+        if (y > 0) trySeed(p - w);
+        if (y + 1 < h) trySeed(p + w);
+      }
+      for (let p = 0, P = w * h; p < P; p++) {
+        if (fm[p] !== 1) continue;
+        const x = p % w, y = (p - x) / w;
+        if (x > 0 && !fm[p - 1]) fm[p - 1] = 2;
+        if (x + 1 < w && !fm[p + 1]) fm[p + 1] = 2;
+        if (y > 0 && !fm[p - w]) fm[p - w] = 2;
+        if (y + 1 < h && !fm[p + w]) fm[p + w] = 2;
+      }
+      return fm;
+    };
+    if (n && light / n >= 0.5) {
+      bg = oklab(sr / light, sg / light, sb / light);
+      if (w * h <= 600 * 600) floodMask = buildFlood(bg); // preserves interior white letters inside colored emblems!
+    } else if (n > 0.2 * ringN) {
+      const corners = [0, w - 1, (h - 1) * w, h * w - 1];
+      let wCorners = 0;
+      for (const p of corners) { const i = p * 4; if (d[i + 3] >= 250 && isNearWhite(d[i], d[i + 1], d[i + 2])) wCorners++; }
+      if (light > 0 && (wCorners >= 2 || light / n >= 0.30) && w * h <= 600 * 600) {
+        const qset = new Set();
+        const step = Math.max(1, Math.floor((w * h) / 4096));
+        for (let p = 0, P = w * h; p < P; p += step) {
+          const i = p * 4; if (d[i + 3] < 128) continue;
+          qset.add((d[i] >> 5) << 6 | (d[i + 1] >> 5) << 3 | (d[i + 2] >> 5));
+        }
+        if (qset.size < 90) {
+          bg = oklab(sr / light, sg / light, sb / light);
+          floodMask = buildFlood(bg);
+        }
+      }
+      if (!bg) { info.why = 'ring'; return false; }
+    } else {
+      // on transparency: adapt when neutral dark ink OR dark chromatic ink (navy/brown/forest wordmarks) would vanish on dark
+      let opq = 0, ink = 0, chromInk = 0, pale = 0;
       for (let p = 0, P = w * h; p < P; p++) {
         const i = p * 4;
         if (d[i + 3] < 128) continue;
         opq++;
         const o = oklab(d[i], d[i + 1], d[i + 2]);
-        if (o[0] < 0.5 && Math.hypot(o[1], o[2]) < 0.05) ink++;
-        else if (o[0] > 0.6 && Math.hypot(o[1], o[2]) < 0.05) pale++;
+        const C = Math.hypot(o[1], o[2]);
+        if (o[0] < 0.5 && C < 0.05) ink++;
+        else if (o[0] < 0.46 && C >= 0.05 && C < 0.18) chromInk++;
+        else if (o[0] > 0.6 && C < 0.05) pale++;
       }
-      info.ink = opq ? ink / opq : 0;
-      if (!opq || ink / opq < 0.08) { info.why = 'no-ink'; return false; }
-      // thin white outlines, highlights and knockouts next to a little dark ink already read on a dark surface and
-      // stay; white text on a dark box, or dark text on a white label, flips together with its ink
-      keepPale = pale / opq < 0.25 && ink / opq < 0.3;
+      info.ink = opq ? (ink + chromInk) / opq : 0;
+      if (!opq || (ink + chromInk) / opq < 0.06) { info.why = 'no-ink'; return false; }
+      keepPale = pale / opq < 0.25 && (ink + chromInk) / opq < 0.35;
     }
     const cache = new Map();
     for (let p = 0, P = w * h; p < P; p++) {
       const i = p * 4;
       if (!d[i + 3]) continue;
-      const key = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2];
+      const inBg = !floodMask || floodMask[p] > 0;
+      if (floodMask && floodMask[p] === 1) { d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0; continue; }
+      const key = ((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]) * 2 + (inBg ? 1 : 0);
       let r = cache.get(key);
       if (!r) {
         const o = oklab(d[i], d[i + 1], d[i + 2]);
-        const dist = bg ? Math.hypot(o[0] - bg[0], o[1] - bg[1], o[2] - bg[2]) : 1;
-        const cov = bg ? Math.max(0, Math.min(1, (dist - 0.03) / 0.22)) : 1; // 0 = background, 1 = ink, between = anti-aliased edge
+        const useBg = bg && inBg;
+        const dist = useBg ? Math.hypot(o[0] - bg[0], o[1] - bg[1], o[2] - bg[2]) : 1;
+        const cov = useBg ? Math.max(0, Math.min(1, (dist - 0.03) / 0.22)) : 1;
         if (cov <= 0) r = [0, 0, 0, 0];
         else {
-          // unmix the edge pixel from the background, then restyle the ink for a dark surface
-          let L = bg ? (o[0] - (1 - cov) * bg[0]) / cov : o[0], a = bg ? (o[1] - (1 - cov) * bg[1]) / cov : o[1], b = bg ? (o[2] - (1 - cov) * bg[2]) / cov : o[2];
+          let L = useBg ? (o[0] - (1 - cov) * bg[0]) / cov : o[0], a = useBg ? (o[1] - (1 - cov) * bg[1]) / cov : o[1], b = useBg ? (o[2] - (1 - cov) * bg[2]) / cov : o[2];
           L = Math.max(0, Math.min(1, L));
           const C = Math.hypot(a, b);
-          if (C < 0.05) { if (!(keepPale && L > 0.6)) L = 0.94 - 0.75 * L; } // black/gray ink -> light
-          else if (L < 0.62) { L = 0.62 + 0.15 * L / 0.62; a *= 0.92; b *= 0.92; } // brand colour: same hue, lifted to read on dark
+          const keepIntWhite = !!(floodMask && !inBg && L > 0.72); // preserve interior white letters inside colored emblems
+          if (C < 0.05) { if (!((keepPale && L > 0.6) || keepIntWhite)) L = 0.94 - 0.75 * L; }
+          else if (L < 0.64) { L = 0.66 + 0.16 * (L / 0.64); a *= 0.92; b *= 0.92; } // v3: lifts dark navy/brown/forest ink cleanly
           const rgb = toRgb(L, a, b);
           r = [rgb[0], rgb[1], rgb[2], cov];
         }

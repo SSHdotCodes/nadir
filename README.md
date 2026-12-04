@@ -2,14 +2,34 @@
 
 **Dark mode for every website, designed on your device by a small AI model.**
 
-Nadir is a browser extension for Chrome, Edge, Brave, Arc and other Chromium browsers. When a site has no
-dark mode, a 16M-parameter model reads the page's colours and images and designs a dark theme for that specific
+Nadir is a browser extension for Chrome, Edge, Brave, Arc, Aside and other Chromium browsers. When a site has no
+dark mode, a 10M-parameter int8 model reads the page's colours and images and designs a dark theme for that specific
 site, the way the site's own designers would: brand colours stay recognizable, surfaces keep their hierarchy,
 text stays readable, and logos, icons and formulas stay visible. Photos and videos are never recoloured.
 
 Everything runs locally in the browser (onnxruntime-web, WASM). There are no accounts, no servers and no analytics.
 
 ## Demos
+
+### Nadir v3.0.0 comparisons (Original Light | Dark Reader 4.9.135 | Nadir 2.0.1 | Nadir v3.0.0)
+
+![paylocity.com: 4-way comparison](docs/demos/v3-paylocity.png)
+
+**Paylocity.** Elevated dark cards, legible white headings, intact portraits, and visible outline buttons.
+
+![theatlantic.com: 4-way comparison](docs/demos/v3-theatlantic.png)
+
+**The Atlantic.** CSS hamburger menu icon recovered, crimson brand banner and illustrations preserved.
+
+![longdom.org: 4-way comparison](docs/demos/v3-longdom.png)
+
+**Longdom.** Translucent dark glass cards over the darkened hero photo with crisp terracotta brand accents.
+
+![geneall.net: 4-way comparison](docs/demos/v3-geneall.png)
+
+**Geneall.** Border-connected flood-fill matting removes white boxes behind the tree logo and anniversary badge while keeping all portraits untouched.
+
+### Side-by-side demos
 
 Left: the page as published. Right: the same page with Nadir. These are first visits in a fresh profile, rendered by [`training/ext_render.py`](https://huggingface.co/ProCreations/nadir/blob/main/training/ext_render.py) from the Hugging Face repository.
 
@@ -56,10 +76,16 @@ Left: the page as published. Right: the same page with Nadir. These are first vi
      - *remove*: light textures behind content.
    - Deterministic guards then keep every text colour readable on every surface it sits on.
 
-**Speed and size.** The 8-bit model is 21 MB and the element head 5 MB. On a new site the model pass itself takes about
-30 ms (Apple M4 Max, 4 WASM threads). With page analysis and image measurement, the dark theme is in place 0.2–2 s
-after the page loads; until then a dark curtain avoids a white flash. Revisits reuse the palette Nadir cached for
-that site.
+**Speed and size (v3.0.0).** Both graphs are 8-bit GPTQ quantized: **10.1 MB** for the 9.12M-parameter page model and
+**1.2 MB** for the 0.89M-parameter 64×64 element head (**11.3 MB** combined — 55% smaller than v2's 25.2 MB). On live
+sites in Chromium WASM, median model inference is **33 ms** (`1.67×` faster than v2's 55 ms; 83 ms vs 159 ms p95).
+With page analysis and image measurement, the dark theme is in place shortly after the page loads; until then a dark
+curtain avoids a white flash. Revisits reuse the palette Nadir cached for that site.
+
+**Benchmarks (234 disjoint held-out live sites, blind pairwise judging):**
+- **vs. Dark Reader 4.9.135:** **161–58–14** (`73.5%` excl. ties) on Claude Sonnet 5.5; **150–76–7** (`66.4%`) on Claude Haiku 5.5.
+- **vs. Nadir 2.0.1:** **96–70–68** (`57.8%` excl. ties) on Claude Sonnet 5.5; **109–92–33** (`54.2%`) on Claude Haiku 5.5.
+- **Held-out element decisions (`val_eval`):** **95.69%** teacher-acceptable (**89.51%** top-1), up from v2's 94.4% / 88.4%.
 
 The model, its training data and its evaluation are on Hugging Face:
 **[ProCreations/nadir](https://huggingface.co/ProCreations/nadir)**.
@@ -114,11 +140,11 @@ palette; ads that remain are treated as images and never recoloured.
 
 ## Updating the model
 
-The release ships the 8-bit page model (`extension/model/nadir.onnx`, the same file as `nadir-int8.onnx` on Hugging Face), the
-element graph (`nadir-elem.onnx`) and its calibration temperature (`nadir-meta.json`).
-- **4-bit model:** to use it, download `nadir-int4.onnx` from Hugging Face and save it as
-  `extension/model/nadir.onnx`.
-- **Full-precision model:** `nadir-fp32.onnx` is also on Hugging Face.
+The release ships the 8-bit GPTQ page model (`extension/model/nadir.onnx`, the same file as `onnx/nadir-int8.onnx` on
+Hugging Face), the 8-bit GPTQ element graph (`extension/model/nadir-elem.onnx`, `onnx/nadir-elem-int8.onnx`) and its
+calibration metadata (`nadir-meta.json`, `T = 1.094`).
+- **Full-precision models:** `onnx/nadir-fp32.onnx` (36.6 MB) and `onnx/nadir-elem-fp32.onnx` (3.6 MB) are also on Hugging Face.
+- **v3 compatibility note:** v3 models expect `45` image features and `64×64` element thumbnails (not v2's `41`/`32×32`), so always update the runtime scripts alongside the ONNX files.
 
 ## License
 

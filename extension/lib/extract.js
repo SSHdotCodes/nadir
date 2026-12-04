@@ -264,6 +264,7 @@
     const canvasColor = canvasDark ? [18, 18, 18, 1] : [255, 255, 255, 1];
 
     const tokens = new Map(); // key role:hex -> token
+    const darkTextBoxes = []; // visible dark text boxes for darkTextOver detection
     function tok(role, c) {
       const k = role + ':' + keyOf(c);
       let t = tokens.get(k);
@@ -430,6 +431,7 @@
         rec.surfTok = t;
         rec.surfEl = el;
         rec.ownArea = area;
+        rec.ownBgA = bg[3];
       }
       if (bgImg && bgImg !== 'none') {
         if (bgImg.includes('gradient')) {
@@ -477,6 +479,9 @@
           const st = rec.surfTok;
           const tl = oklab(col);
           st.over[0] += tl[0] * wgt; st.over[1] += tl[1] * wgt; st.over[2] += tl[2] * wgt; st.over[3] += wgt;
+          if (vis && col[3] > 0.5 && tl[0] < 0.5 && n >= 3 && darkTextBoxes.length < 800) {
+            darkTextBoxes.push({x, y, w, h, n, el});
+          }
           if (bg) addRel('se', t, tok(R.bg, bg), n);
         }
       }
@@ -685,6 +690,46 @@
     // logo-like images first, then by area
     const logoish = (im) => (im.rec.link && im.rec.inLink ? 1 : 0) + ((im.rec.region & 1) ? 1 : 0) + (im.kind === 'svg' && /logo|brand/.test(im.svgMeta || '') ? 2 : 0);
     images.sort((a, b) => (logoish(b) - logoish(a)) || (b.area - a.area));
+    const bigImgs = images.filter((im) => im.kind === 'img' && im.w * im.h >= 4000).slice(0, 200);
+    const hasOwnOpaqueSurf = (el, stopA, stopB) => {
+      for (let e = el; e && e !== stopA && e !== stopB; e = parentOf.get(e)) {
+        const r = info.get(e);
+        if (r && r.surfEl === e && r.ownBgA >= 0.5) return true;
+      }
+      return false;
+    };
+    const calcDarkTextOver = (im) => {
+      if (!darkTextBoxes.length || im.w * im.h < 2500) return 0;
+      const x0 = im.x, y0 = im.y, x1 = im.x + im.w, y1 = im.y + im.h;
+      let chars = 0;
+      for (let k = 0; k < darkTextBoxes.length; k++) {
+        const tb = darkTextBoxes[k];
+        const ix = Math.min(tb.x + tb.w, x1) - Math.max(tb.x, x0);
+        const iy = Math.min(tb.y + tb.h, y1) - Math.max(tb.y, y0);
+        if (ix <= 0 || iy <= 0 || ix * iy < 0.45 * tb.w * tb.h) continue;
+        if (hasOwnOpaqueSurf(tb.el, im.el, im.el && im.el.parentElement)) continue;
+        chars += tb.n;
+        if (chars >= 12) return 1;
+      }
+      return 0;
+    };
+    const calcOverOpaqueImg = (im) => {
+      if (im.kind !== 'img' || !(im.w > 0) || !bigImgs.length) return 0;
+      const cx = im.x + im.w / 2, cy = im.y + im.h / 2, a = im.w * im.h;
+      for (let k = 0; k < bigImgs.length; k++) {
+        const b = bigImgs[k];
+        if (b === im || b.w * b.h < 4 * a) continue;
+        if (cx > b.x && cx < b.x + b.w && cy > b.y && cy < b.y + b.h) {
+          let blocked = false;
+          for (let e = parentOf.get(im.el); e && !(e.contains && e.contains(b.el)); e = parentOf.get(e)) {
+            const r = info.get(e);
+            if (r && r.surfEl === e && r.ownBgA >= 0.5) { blocked = true; break; }
+          }
+          if (!blocked) return 1;
+        }
+      }
+      return 0;
+    };
     const imgOut = [];
     for (const im of images) {
       if (imgOut.length >= opts.maxImages) break;
@@ -705,6 +750,7 @@
         logo: /logo|brand|wordmark/.test(meta) ? 1 : 0, icon: /icon|ico\b|glyph|arrow|chevron|caret|svg/.test(meta) ? 1 : 0, avatar: /avatar|profile|user/.test(meta) ? 1 : 0,
         ext, underTok: im.rec.surfTok && im.rec.surfTok.i >= 0 ? im.rec.surfTok.i : -1, under,
         surf: im.rec.surf.slice(0, 3).map(Math.round), vy: Math.round(im.y - sy), vx: Math.round(im.x - sx), useExt: im.useExt ? 1 : 0,
+        darkTextOver: calcDarkTextOver(im), overOpaqueImg: calcOverOpaqueImg(im),
         alt: opts.describe ? ((el.getAttribute && el.getAttribute('alt')) || '').slice(0, 60) : undefined,
         cropPx: im.cropPx || undefined, pseudo: im.pseudo || undefined,
         stats: null, thumb: null};
@@ -788,24 +834,36 @@
     });
     await Promise.all(jobs);
   }
-  function drawThumbSrc(src, iw, ih, size) {
+  function drawThumbSrc(src, iw, ih, size, maxAspect) {
     const c = document.createElement('canvas'); c.width = size; c.height = size;
     const ctx = c.getContext('2d', {willReadFrequently: true});
-    const s = Math.min(size / iw, size / ih);
-    const dw = Math.max(1, Math.round(iw * s)), dh = Math.max(1, Math.round(ih * s));
+    let dw, dh;
+    if (maxAspect && iw > 0 && ih > 0) {
+      // aspect-clamped resize: wide wordmarks (e.g. 10:1) stay readable (~25px tall instead of 6px) while normal photos stay undistorted
+      const r = Math.max(1 / maxAspect, Math.min(maxAspect, iw / ih));
+      if (r >= 1) { dw = size; dh = Math.max(1, Math.round(size / r)); }
+      else { dh = size; dw = Math.max(1, Math.round(size * r)); }
+    } else {
+      const s = Math.min(size / iw, size / ih);
+      dw = Math.max(1, Math.round(iw * s)); dh = Math.max(1, Math.round(ih * s));
+    }
     ctx.drawImage(src, Math.floor((size - dw) / 2), Math.floor((size - dh) / 2), dw, dh);
     return {c, ctx, dw, dh};
   }
   function statsFromSource(o, img, IW, IH, opts) {
-    const S = opts.thumbSize;
-    const {ctx, dw, dh} = drawThumbSrc(img, IW, IH, S);
-    const d = ctx.getImageData(0, 0, S, S).data;
-    o.thumb = Array.from(d); // RGBA bytes, letterboxed (transparent pad)
-    let n = 0, tr = 0, semi = 0, Ls = 0, L2 = 0, Cs = 0, white = 0, black = 0, ringA = 0, ringL = 0, ringN = 0, total = 0;
-    const x0 = Math.floor((S - dw) / 2), y0 = Math.floor((S - dh) / 2);
+    const S = opts.thumbSize || 32;
+    const {ctx: ctx32} = drawThumbSrc(img, IW, IH, S, 0);
+    o.thumb = Array.from(ctx32.getImageData(0, 0, S, S).data); // 32x32 RGBA bytes, letterboxed (for page graph)
+    // v3: compute pixel stats at 64x64 (aspect-clamped at 2.5:1 for thin wordmarks) so dark/colored ink & ring are crisp
+    const S64 = 64;
+    const {ctx, dw, dh} = drawThumbSrc(img, IW, IH, S64, 2.5);
+    const d = ctx.getImageData(0, 0, S64, S64).data;
+    if (opts.elemThumbSize) o.thumb64 = Array.from(d);
+    let n = 0, tr = 0, semi = 0, Ls = 0, L2 = 0, Cs = 0, white = 0, black = 0, darkChrom = 0, ringA = 0, ringL = 0, ringLight = 0, ringOpq = 0, ringN = 0, total = 0;
+    const x0 = Math.floor((S64 - dw) / 2), y0 = Math.floor((S64 - dh) / 2);
     const qset = new Set();
     for (let y = y0; y < y0 + dh; y++) for (let x = x0; x < x0 + dw; x++) {
-      const i = (y * S + x) * 4; const a = d[i + 3] / 255; total++;
+      const i = (y * S64 + x) * 4; const a = d[i + 3] / 255; total++;
       const ring = (x === x0 || y === y0 || x === x0 + dw - 1 || y === y0 + dh - 1);
       if (ring) { ringA += a; ringN++; }
       if (a < 0.1) { tr++; continue; }
@@ -813,16 +871,20 @@
       const lab = oklab([d[i], d[i + 1], d[i + 2]]);
       const C = Math.hypot(lab[1], lab[2]);
       n++; Ls += lab[0]; L2 += lab[0] * lab[0]; Cs += C;
-      if (lab[0] > 0.93 && C < 0.03) white++;
-      if (lab[0] < 0.3 && C < 0.04) black++;
-      if (ring) ringL += lab[0];
+      if (lab[0] > 0.92 && C < 0.035) white++;
+      if (lab[0] < 0.35 && C < 0.05) black++;
+      else if (lab[0] < 0.46 && C >= 0.05 && C < 0.18) darkChrom++;
+      if (ring) {
+        ringL += lab[0]; ringOpq++;
+        if (lab[0] > 0.90 && C < 0.04) ringLight++;
+      }
       qset.add((d[i] >> 5) << 6 | (d[i + 1] >> 5) << 3 | (d[i + 2] >> 5));
     }
     const mL = n ? Ls / n : 0;
     o.stats = {transp: total ? tr / total : 0, semi: total ? semi / total : 0, meanL: mL, stdL: n ? Math.sqrt(Math.max(0, L2 / n - mL * mL)) : 0,
-      meanC: n ? Cs / n : 0, white: n ? white / n : 0, black: n ? black / n : 0, ringA: ringN ? ringA / ringN : 0,
-      ringL: ringN ? ringL / Math.max(1, ringN * (ringA / ringN || 1)) : 0, colors: qset.size / 512};
-    if (opts.bigThumbSize) o.big = drawThumbSrc(img, IW, IH, opts.bigThumbSize).c.toDataURL('image/png');
+      meanC: n ? Cs / n : 0, white: n ? white / n : 0, black: n ? black / n : 0, darkChrom: n ? darkChrom / n : 0,
+      ringA: ringN ? ringA / ringN : 0, ringL: ringOpq ? ringL / ringOpq : 0, ringLight: ringOpq ? ringLight / ringOpq : 0, colors: qset.size / 512};
+    if (opts.bigThumbSize) o.big = drawThumbSrc(img, IW, IH, opts.bigThumbSize, 0).c.toDataURL('image/png');
   }
   function imageFeatures(o, vw, vh, docH) {
     const s = o.stats || {};
@@ -836,6 +898,8 @@
       o.stats ? 1 : 0, s.transp || 0, s.semi || 0, s.meanL || 0, s.stdL || 0, (s.meanC || 0) * 4, s.white || 0, s.black || 0, s.ringA || 0, s.ringL || 0, s.colors || 0,
       o.kind === 'svg' ? 1 : 0, o.useExt || 0,
       o.kind === 'pseudo' ? 1 : 0, o.cropPx ? 1 : 0,
+      // v3 extra features (indices 41..44)
+      s.darkChrom || 0, s.ringLight || 0, o.darkTextOver || 0, o.overOpaqueImg || 0,
     ]);
   }
   const sanitize = (f) => f.map((v) => (Number.isFinite(+v) ? +v : 0));
@@ -848,7 +912,7 @@
     catch (e) { return null; } finally { clearTimeout(t); }
   }
   async function imageStatsStandalone(list, opts) {
-    opts = Object.assign({thumbSize: 32, bigThumbSize: 0, concurrency: 8, fetchImage: defaultFetch}, opts || {});
+    opts = Object.assign({thumbSize: 32, elemThumbSize: 0, bigThumbSize: 0, concurrency: 8, fetchImage: defaultFetch}, opts || {});
     let shotImg = null;
     if (opts.shot && list.some(o => o.kind === 'svg')) shotImg = await loadViaImg(opts.shot);
     // inline-SVG crops first (local, fast), then fetched images with limited concurrency
@@ -862,7 +926,7 @@
     let k = 0;
     const run = async () => { while (k < raster.length) { const o = raster[k++]; await imageStats([o], opts); } };
     await Promise.all(Array.from({length: opts.concurrency}, run));
-    return list.map(o => ({stats: o.stats || null, thumb: o.thumb || null, big: o.big || null, nw: o.nw, nh: o.nh, err: o.err}));
+    return list.map(o => ({stats: o.stats || null, thumb: o.thumb || null, thumb64: o.thumb64 || null, big: o.big || null, nw: o.nw, nh: o.nh, err: o.err}));
   }
   // inline SVGs: crop the rendered element from a screenshot; alpha is keyed off the surface colour beneath it
   function cropStats(o, shot, opts) {
