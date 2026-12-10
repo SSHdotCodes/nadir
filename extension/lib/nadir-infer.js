@@ -2,8 +2,9 @@
 // Mirrors train.py collate() for a single page. Works in browsers (offscreen document) and Node (parity tests).
 (function (root) {
   'use strict';
-  const MAX_TOK = 256, MAX_IMG = 32, FT = 49, FI = 45, K = 11, N_CTX = 32, ELEM_SZ = 64;
-  const TREAT = ['keep', 'invert', 'adapt', 'remove'];
+  const MAX_TOK = 256, MAX_IMG = 32, FT = 49, FI = 52, K = 11, N_CTX = 32, ELEM_SZ = 64;
+  const TREAT = ['keep', 'invert', 'adapt', 'remove', 'scrim'];
+  const N_TREAT = TREAT.length;
   const IMG_ROLES = ['photo', 'illustration', 'diagram', 'logo', 'icon', 'text', 'backdrop', 'avatar', 'ui'];
   const padF = (f) => { const o = new Array(FI).fill(0); for (let i = 0; i < Math.min(FI, f.length); i++) o[i] = Number.isFinite(f[i]) ? f[i] : 0; return o; };
   const FG_ROLES = new Set([1, 5, 6]); // text, svg fill, svg stroke
@@ -45,21 +46,34 @@
     }
   }
 
-  // element head inputs: items [{f, thumb64|thumb, ul: OKLab under (light), ud: OKLab under (dark)}], ctx Float32Array(32)
+  function putCtxPatch(dst, j, patch) { // RGB bytes (64 x 64 x 3, row-major) -> planar floats
+    const S = ELEM_SZ, plane = S * S, stride = plane * 3;
+    if (!patch || patch.length !== stride) return;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) for (let c = 0; c < 3; c++)
+      dst[j * stride + c * plane + y * S + x] = patch[(y * S + x) * 3 + c] / 255;
+  }
+
+  // element head inputs: items [{f, thumb64|thumb, ctx64, ul: OKLab under (light), ud: OKLab under (dark)}], ctx Float32Array(32)
   function buildElemInputs(items, ctx) {
     const Kn = Math.max(1, items.length);
-    const e_f = new Float32Array(Kn * FI), e_thumb = new Float32Array(Kn * 4 * ELEM_SZ * ELEM_SZ), ul = new Float32Array(Kn * 3), ud = new Float32Array(Kn * 3);
-    items.forEach((it, k) => { e_f.set(padF(it.f), k * FI); putThumb(e_thumb, k, it.thumb64 || it.thumb, ELEM_SZ); ul.set(it.ul, k * 3); ud.set(it.ud, k * 3); });
-    return {K: items.length, feeds: {e_f: [e_f, [1, Kn, FI]], e_thumb: [e_thumb, [1, Kn, 4, ELEM_SZ, ELEM_SZ]], under_light: [ul, [1, Kn, 3]],
-      under_dark: [ud, [1, Kn, 3]], ctx: [Float32Array.from(ctx), [1, N_CTX]]}};
+    const e_f = new Float32Array(Kn * FI), e_thumb = new Float32Array(Kn * 4 * ELEM_SZ * ELEM_SZ), e_ctx = new Float32Array(Kn * 3 * ELEM_SZ * ELEM_SZ);
+    const ul = new Float32Array(Kn * 3), ud = new Float32Array(Kn * 3);
+    items.forEach((it, k) => {
+      e_f.set(padF(it.f), k * FI);
+      putThumb(e_thumb, k, it.thumb64 || it.thumb, ELEM_SZ);
+      if (it.ctx64) putCtxPatch(e_ctx, k, it.ctx64);
+      ul.set(it.ul, k * 3); ud.set(it.ud, k * 3);
+    });
+    return {K: items.length, feeds: {e_f: [e_f, [1, Kn, FI]], e_thumb: [e_thumb, [1, Kn, 4, ELEM_SZ, ELEM_SZ]], e_ctx: [e_ctx, [1, Kn, 3, ELEM_SZ, ELEM_SZ]],
+      under_light: [ul, [1, Kn, 3]], under_dark: [ud, [1, Kn, 3]], ctx: [Float32Array.from(ctx), [1, N_CTX]]}};
   }
   // calibrated decisions: [{t: treatment, p: its probability, role, rp: role probability}]
   function decodeElements(treatLogits, roleLogits, K, temperature) {
     const T = temperature || 1, out = [];
     for (let k = 0; k < K; k++) {
-      const z = Array.from(treatLogits.slice(k * 4, k * 4 + 4), (v) => v / T);
+      const z = Array.from(treatLogits.slice(k * N_TREAT, k * N_TREAT + N_TREAT), (v) => v / T);
       const mx = Math.max(...z), e = z.map((v) => Math.exp(v - mx)), s = e.reduce((a, b) => a + b, 0);
-      let best = 0; for (let c = 1; c < 4; c++) if (e[c] > e[best]) best = c;
+      let best = 0; for (let c = 1; c < N_TREAT; c++) if (e[c] > e[best]) best = c;
       const r = Array.from(roleLogits.slice(k * 9, k * 9 + 9));
       const rm = Math.max(...r), re = r.map((v) => Math.exp(v - rm)), rs = re.reduce((a, b) => a + b, 0);
       let rb = 0; for (let c = 1; c < 9; c++) if (re[c] > re[rb]) rb = c;
@@ -67,7 +81,7 @@
     }
     return out;
   }
-  // the page's own images: v3 uses POST-GUARD dark surface (guardedLab) when provided, matching ElemNetV3 training
+  // the page's own images: v4 uses POST-GUARD dark surface (guardedLab) + local page-context patch (ctx64)
   function pageElementItems(page, out) {
     const toks = page.tokens.slice(0, MAX_TOK), n = toks.length;
     let root = 0; toks.forEach((t, i) => { if (t.f[24] > toks[root].f[24]) root = i; });
@@ -77,7 +91,7 @@
       if (!th || !im.f) return;
       const u = im.underTok != null && im.underTok >= 0 && im.underTok < n ? im.underTok : root;
       const ud = (out.guardedLab && out.guardedLab[u]) ? out.guardedLab[u] : Array.from(out.lab.slice(u * 3, u * 3 + 3));
-      items.push({f: im.f, thumb: im.thumb, thumb64: im.thumb64 || null, ul: [im.f[23], im.f[24] / 4, im.f[25] / 4], ud, u});
+      items.push({f: im.f, thumb: im.thumb, thumb64: im.thumb64 || null, ctx64: im.ctx64 || null, ul: [im.f[23], im.f[24] / 4, im.f[25] / 4], ud, u});
       idx.push(j);
     });
     return {items, idx};

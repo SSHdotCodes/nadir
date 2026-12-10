@@ -118,6 +118,7 @@
     invert: 'filter: invert(1) hue-rotate(180deg) !important;',
     light: 'filter: brightness(0) invert(0.92) !important;',
     dim: 'filter: brightness(0.88) !important;',
+    scrim: 'filter: brightness(0.56) contrast(1.05) saturate(0.95) !important;',
     plate: 'background-color: rgba(255,255,255,0.92) !important; box-shadow: 0 0 0 3px rgba(255,255,255,0.92) !important; border-radius: 4px !important;',
   };
   // ---------- flat graphics on a white background or dark ink on transparency: adapt the image itself ----------
@@ -203,7 +204,7 @@
         const o = oklab(d[i], d[i + 1], d[i + 2]);
         const C = Math.hypot(o[1], o[2]);
         if (o[0] < 0.5 && C < 0.05) ink++;
-        else if (o[0] < 0.46 && C >= 0.05 && C < 0.18) chromInk++;
+        else if (o[0] < 0.48 && C >= 0.05 && C < 0.28) chromInk++;
         else if (o[0] > 0.6 && C < 0.05) pale++;
       }
       info.ink = opq ? (ink + chromInk) / opq : 0;

@@ -4058,6 +4058,9 @@
                     if (decision === "none") {
                         return "none";
                     }
+                    if (decision === "scrim") {
+                        return `linear-gradient(rgba(10, 12, 16, 0.58), rgba(10, 12, 16, 0.58)), url("${imageDetails.src}")`;
+                    }
                     if (decision && typeof decision === "object" && decision.url) {
                         return `url("${decision.url}")`;
                     }

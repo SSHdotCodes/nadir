@@ -3,35 +3,43 @@
 **Dark mode for every website, designed on your device by a small AI model.**
 
 Nadir is a browser extension for Chrome, Edge, Brave, Arc, Aside and other Chromium browsers. When a site has no
-dark mode, a 10M-parameter int8 model reads the page's colours and images and designs a dark theme for that specific
-site, the way the site's own designers would: brand colours stay recognizable, surfaces keep their hierarchy,
-text stays readable, and logos, icons and formulas stay visible. Photos and videos are never recoloured.
+dark mode, a 13.7M-parameter int8 model reads the page's colours, images, and local visual context and designs a dark
+theme for that specific site, the way the site's own designers would: brand colours stay recognizable, surfaces keep
+their hierarchy, text stays readable over both cards and bright hero scenes, and logos, icons and formulas stay visible.
+Photos and videos are never recoloured.
 
-Everything runs locally in the browser (onnxruntime-web, WASM). There are no accounts, no servers and no analytics.
+Everything runs locally in the browser (`onnxruntime-web`, WASM). There are no accounts, no servers and no analytics.
 
 ## Demos
 
-### Nadir v3.0.0 comparisons (Original Light | Dark Reader 4.9.135 | Nadir 2.0.1 | Nadir v3.0.0)
+### Nadir v4.0.0 comparisons (Original Light | Dark Reader 4.9.135 | Nadir v3.0.0 | Nadir v4.0.0)
 
-![paylocity.com: 4-way comparison](docs/demos/v3-paylocity.png)
+First visits in fresh Chromium MV3 profiles on strictly held-out sites, rendered simultaneously by
+[`training/ext_render.py`](https://huggingface.co/ProCreations/nadir/blob/main/training/ext_render.py).
 
-**Paylocity.** Elevated dark cards, legible white headings, intact portraits, and visible outline buttons.
+![fly.io: 4-way comparison](docs/demos/v4-fly.png)
 
-![theatlantic.com: 4-way comparison](docs/demos/v3-theatlantic.png)
+**Fly.io.** The new 5-way `scrim` treatment applies a smooth dusk scrim to the bright sky hero illustration so the headline and subtext stay razor-legible instead of disappearing on pastel sky, while keeping the purple wordmark, coral button, and artwork intact.
 
-**The Atlantic.** CSS hamburger menu icon recovered, crimson brand banner and illustrations preserved.
+![vanta.com: 4-way comparison](docs/demos/v4-vanta.png)
 
-![longdom.org: 4-way comparison](docs/demos/v3-longdom.png)
+**Vanta.** Deep violet brand hero, crisp white Vanta wordmark, darkened floating chat widget (left white in v3), and recovered white customer logo strip at the bottom.
 
-**Longdom.** Translucent dark glass cards over the darkened hero photo with crisp terracotta brand accents.
+![bubble.io: 4-way comparison](docs/demos/v4-bubble.png)
 
-![geneall.net: 4-way comparison](docs/demos/v3-geneall.png)
+**Bubble.** Preserves the `.bubble` header wordmark (lost in Dark Reader and v3), keeps the warm amber-to-plum gradient hero, and styles the cookie card cleanly.
 
-**Geneall.** Border-connected flood-fill matting removes white boxes behind the tree logo and anniversary badge while keeping all portraits untouched.
+![atera.com: 4-way comparison](docs/demos/v4-atera.png)
+
+**Atera.** Recovers both the crisp white `ATERA` wordmark and the entire customer logo strip (`ENGIE`, `BOEING`, `LAMPS PLUS`, `Marriott`, `WTG ENERGY`) while leaving the full-color product dashboard untouched.
+
+![usembassy.gov: 4-way comparison](docs/demos/v4-usembassy.png)
+
+**U.S. Embassies.** Crisp white header title and dropdown, bright legible links, preserved U.S. flag and Department of State seal, and darkened side feedback tab.
 
 ### Side-by-side demos
 
-Left: the page as published. Right: the same page with Nadir. These are first visits in a fresh profile, rendered by [`training/ext_render.py`](https://huggingface.co/ProCreations/nadir/blob/main/training/ext_render.py) from the Hugging Face repository.
+Left: the page as published. Right: the same page with Nadir.
 
 ![geogebra: light page and Nadir dark mode side by side](docs/demos/geogebra.jpg)
 
@@ -67,27 +75,42 @@ Left: the page as published. Right: the same page with Nadir. These are first vi
 2. **Has its own dark mode? Nadir turns it on.** It switches on the site's own `prefers-color-scheme` rules or
    dark class/attribute toggles.
 3. **No dark mode? The model designs one.**
-   - A palette head redesigns every colour in its role: background, text, border, shadow, gradient and SVG
-     paint.
-   - An element head decides how every image, CSS background, sprite and icon is shown:
+   - **Palette model (`NadirNetV4`, 10.93M int8):** 10-layer relation-biased transformer redesigns every colour in its role — background, text, border, shadow, gradient and SVG paint — trained on **26,660** classic and modern SaaS/AI sites (`4,442` render-mined failure pages upweighted).
+   - **Dual-stream element head (`ElemNetV4`, 2.73M int8, SigLIP-2 distilled):** Reads each `64×64` element thumbnail, `64×64` local page-context crop, and 52 visual/layout features to choose a 5-way treatment:
      - *keep*: photos, artwork, colourful logos.
      - *invert*: dark glyphs, formulas, line art, with hues preserved.
-     - *adapt*: dark text in a logo becomes light while brand colours stay and white boxes go.
+     - *adapt*: dark text in a logo turns light while brand colours stay and white sticker boxes are flood-fill removed.
      - *remove*: light textures behind content.
-   - Deterministic guards then keep every text colour readable on every surface it sits on.
+     - *scrim* **(new in v4):** tasteful dusk scrim on bright sky/pastel hero images and `<video>` backdrops directly under light text, preventing white-on-bright-hero legibility failures without dimming ordinary photos.
+   - **Deterministic guards & multi-tab reliability (new in v4):**
+     - Contrast, hue, elevation, and deferred glaring-white-block rescue (`rescueRenderedDOM`).
+     - Serialized WASM session queues in `offscreen.js` prevent ONNX Runtime Web collisions when opening many tabs at once.
+     - Background-tab `frames()` timer fallback ensures links opened in background tabs are already dark when you switch to them.
 
-**Speed and size (v3.0.0).** Both graphs are 8-bit GPTQ quantized: **10.1 MB** for the 9.12M-parameter page model and
-**1.2 MB** for the 0.89M-parameter 64×64 element head (**11.3 MB** combined — 55% smaller than v2's 25.2 MB). On live
-sites in Chromium WASM, median model inference is **33 ms** (`1.67×` faster than v2's 55 ms; 83 ms vs 159 ms p95).
-With page analysis and image measurement, the dark theme is in place shortly after the page loads; until then a dark
-curtain avoids a white flash. Revisits reuse the palette Nadir cached for that site.
+**Speed and size (v4.0.0).** Both graphs are 100% per-channel GPU GPTQ 8-bit quantized: **12.07 MB** for `NadirNetV4`
+(`10.93M` params, `dE_vs_fp32 = 0.00021`) and **4.81 MB** for `ElemNetV4` (`2.73M` params, `99.97%` decision agreement
+with fp32, `100.0%` 5-way agreement) — **16.88 MB** combined. In live Chromium WASM across held-out sites, median model
+inference is **48 ms** on Modern SaaS (`68 ms` on Classic Web, faster than v2's `92 ms`). Revisits reuse the cached
+palette (`MODEL_VERSION = 9`) instantaneously.
 
-**Benchmarks (234 disjoint held-out live sites, blind pairwise judging):**
-- **vs. Dark Reader 4.9.135:** **161–58–14** (`73.5%` excl. ties) on Claude Sonnet 5.5; **150–76–7** (`66.4%`) on Claude Haiku 5.5.
-- **vs. Nadir 2.0.1:** **96–70–68** (`57.8%` excl. ties) on Claude Sonnet 5.5; **109–92–33** (`54.2%`) on Claude Haiku 5.5.
-- **Held-out element decisions (`val_eval`):** **95.69%** teacher-acceptable (**89.51%** top-1), up from v2's 94.4% / 88.4%.
+**Benchmarks (`376` strictly domain-disjoint held-out live sites: `224` Classic Web + `152` Modern SaaS/AI, simultaneous blind pairwise judging):**
 
-The model, its training data and its evaluation are on Hugging Face:
+| Benchmark | Matchup | Blind Judge | W – L – T | Win Rate (excl. ties) | Clear ≥2-pt W : L | Mean Score |
+|---|---|---|---:|---:|---:|---:|
+| **Classic Web (`224` sites)** | **v4.0.0 vs. Dark Reader 4.9.135** | **Claude Sonnet 5.5** | **145 – 63 – 17** | **69.7%** | **80 : 34** | **6.49 vs. 5.80** |
+| **Classic Web (`224` sites)** | **v4.0.0 vs. Nadir 2.0.1** | **Claude Sonnet 5.5** | **103 – 63 – 58** | **62.0%** | **48 : 29** | **6.43 vs. 5.90** |
+| **Classic Web (`224` sites)** | **v4.0.0 vs. Nadir v3.0.0** | **Claude Sonnet 5.5** | **77 – 64 – 83** | **54.6%** | **40 : 18** | **6.50 vs. 6.21** |
+| **Classic Web (`224` sites)** | **v4.0.0 vs. Nadir v3.0.0** | **Qwen3.8-27B-FP8** *(held-out)* | **65 – 45 – 114** | **59.1%** | **39 : 25** | **7.79 vs. 7.48** |
+| **Modern SaaS (`152` sites)** | **v4.0.0 vs. Dark Reader 4.9.135** | **Claude Sonnet 5.5** | **101 – 40 – 11** | **71.6%** | **77 : 27** | **6.83 vs. 5.69** |
+| **Modern SaaS (`152` sites)** | **v4.0.0 vs. Dark Reader 4.9.135** | **Qwen3.8-27B-FP8** *(held-out)* | **101 – 28 – 23** | **78.3%** | **62 : 19** | **8.12 vs. 7.14** |
+| **Modern SaaS (`152` sites)** | **v4.0.0 vs. Nadir v3.0.0** | **Qwen3.8-27B-FP8** *(held-out)* | **33 – 16 – 103** | **67.3%** | **23 : 6** | **8.14 vs. 7.74** |
+| **Combined (`376` sites)** | **v4.0.0 vs. Dark Reader 4.9.135** | **Claude Sonnet 5.5** | **246 – 103 – 28** | **70.5%** | **157 : 61** | **6.63 vs. 5.76** |
+| **Combined (`376` sites)** | **v4.0.0 vs. Nadir v3.0.0** | **Claude Sonnet 5.5** | **111 – 104 – 161** | **51.6%** | **57 : 33** | **6.56 vs. 6.36** |
+| **Combined (`376` sites)** | **v4.0.0 vs. Nadir v3.0.0** | **Qwen3.8-27B-FP8** *(held-out)* | **98 – 61 – 217** | **61.6%** | **62 : 31** | **7.93 vs. 7.59** |
+
+On **Claude Haiku 5.5** across all `376` held-out sites, Nadir v4.0.0 beats Dark Reader 4.9.135 **262–102–13** (`72.0%` excl. ties; **79.5%** on Modern SaaS, `116–30–6`), beats Nadir 2.0.1 **125–76–23** (`62.2%`), and beats Nadir v3.0.0 on Modern SaaS **55–49–48** (`52.9%`, `21 : 11` clear wins) and overall (`71 : 46` clear wins, mean `6.68 vs. 6.45`).
+
+The model, its open weights, training scripts, and full per-site evaluation logs are on Hugging Face:
 **[ProCreations/nadir](https://huggingface.co/ProCreations/nadir)**.
 
 ## Install
@@ -116,11 +139,11 @@ palette; ads that remain are treated as images and never recoloured.
   - restyle any site;
   - read cross-origin stylesheets and images that the page itself already loads, from the extension's own
     context, to measure them.
-- `offscreen` hosts the model (onnxruntime-web) in a hidden extension page shared by all tabs.
+- `offscreen` hosts the model (`onnxruntime-web`) in a hidden extension page shared by all tabs.
 - `scripting` registers a small main-world script the engine needs to see stylesheets the page builds in
   JavaScript.
-- `tabs` lets Nadir take a screenshot of the visible tab, only to measure inline SVG logos while the page is
-  still light; the screenshot never leaves the extension.
+- `tabs` lets Nadir take a screenshot of the active visible tab only when needed to measure inline SVG logos or
+  large hero images with overlaid text while the page is still light; the screenshot never leaves the extension.
 - `declarativeNetRequestWithHostAccess` gives the extension's own requests for a page's images and stylesheets the
   page's origin as the Referer, as the page's own requests had (some sites refuse image requests without one). These
   rules apply only to requests the extension itself makes, never to the page's requests.
@@ -130,24 +153,24 @@ palette; ads that remain are treated as images and never recoloured.
 
 | Piece | File |
 |---|---|
-| Page analysis: every colour in its role, structure relations, and every visible image, background, sprite and pseudo-element icon | `extension/lib/extract.js` |
-| Model inputs and outputs, and the design guards (contrast on every surface, hue guard, invisible-stays-invisible) | `extension/lib/nadir-infer.js` |
-| Palette lookup for colours the model did not see, and image adaptation | `extension/lib/nadir-map.js` |
+| Page analysis: every colour in its role, structure relations, and every visible image, background, sprite, `ctx64` context crop, and pseudo-element icon (`FI=52`) | `extension/lib/extract.js` |
+| Model inputs and outputs, 5-way element decoding (`scrim`), and design guards (contrast, hue guard, invisible-stays-invisible) | `extension/lib/nadir-infer.js` |
+| Palette lookup for colours the model did not see, `scrim` CSS filter, flood-fill white-box matting, and chromatic dark-ink image adaptation | `extension/lib/nadir-map.js` |
 | Patched [Dark Reader](https://github.com/darkreader/darkreader) 4.9.133 dynamic engine (MIT): stylesheets, inline styles, shadow DOM and dynamic content, asking Nadir for every colour and image | `extension/lib/darkreader-nadir.js` |
-| Model runner (page graph + element graph) | `extension/offscreen.js` |
-| Content script and per-site logic | `extension/content.js` |
-| Models: int8 palette model and the element head | `extension/model/` |
+| Serialized offscreen WASM model runner (page graph + dual-stream element graph) | `extension/offscreen.js` |
+| Content script, per-site cache (`MODEL_VERSION = 9`), deferred glare rescue, and background-tab handling | `extension/content.js` |
+| Models: 8-bit GPTQ palette model (`12.07 MB`), 8-bit GPTQ element model (`4.81 MB`), and calibration metadata (`T = 1.101`) | `extension/model/` |
 
 ## Updating the model
 
 The release ships the 8-bit GPTQ page model (`extension/model/nadir.onnx`, the same file as `onnx/nadir-int8.onnx` on
 Hugging Face), the 8-bit GPTQ element graph (`extension/model/nadir-elem.onnx`, `onnx/nadir-elem-int8.onnx`) and its
-calibration metadata (`nadir-meta.json`, `T = 1.094`).
-- **Full-precision models:** `onnx/nadir-fp32.onnx` (36.6 MB) and `onnx/nadir-elem-fp32.onnx` (3.6 MB) are also on Hugging Face.
-- **v3 compatibility note:** v3 models expect `45` image features and `64×64` element thumbnails (not v2's `41`/`32×32`), so always update the runtime scripts alongside the ONNX files.
+calibration metadata (`nadir-meta.json`, `T = 1.101`).
+- **Full-precision models:** `onnx/nadir-fp32.onnx` (`43.85 MB`) and `onnx/nadir-elem-fp32.onnx` (`10.94 MB`) are also on Hugging Face alongside unified PyTorch `model.safetensors`.
+- **v4 compatibility note:** v4 models expect `52` image features, `64×64` element thumbnails, `64×64×3` local context patches (`e_ctx`), and output 5-way treatments (`keep`, `invert`, `adapt`, `remove`, `scrim`), so always update the runtime scripts alongside the ONNX files.
 
 ## License
 
 - Nadir's code and models: Apache-2.0.
 - The bundled Dark Reader engine: MIT (`extension/lib/DARKREADER-LICENSE`).
-- onnxruntime-web: MIT.
+- `onnxruntime-web`: MIT.

@@ -15,7 +15,7 @@
   if (document.contentType && !/html|xml/.test(document.contentType)) return;
 
   const THEME = {mode: 1, brightness: 100, contrast: 100, sepia: 0, grayscale: 0};
-  const MODEL_VERSION = 8;
+  const MODEL_VERSION = 9;
   const SITE_KEY = 'site:' + HOST;
   const DARK_THRESHOLD = (d) => (d.bgL < 0.45 && d.darkFrac > 0.6 && (d.textL === 0 || d.textL > 0.55)) ||
     // a page painted dark by a gradient on <html>/<body>, with no background colour of its own
@@ -26,7 +26,12 @@
   const mark = (k) => { timing[k] = Math.round(performance.now() - t0); };
   const send = (m) => new Promise((res) => { try { chrome.runtime.sendMessage(m, (r) => { void chrome.runtime.lastError; res(r); }); } catch (e) { res(null); } });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const frames = (n) => new Promise((r) => { const f = () => (--n <= 0 ? r() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+  const frames = (n) => document.hidden ? sleep(Math.max(16, n * 16)) : new Promise((r) => {
+    let done = false; const fin = () => { if (!done) { done = true; r(); } };
+    const t = setTimeout(fin, Math.max(80, n * 40));
+    const f = () => { if (done) return; if (--n <= 0) { clearTimeout(t); fin(); } else requestAnimationFrame(f); };
+    requestAnimationFrame(f);
+  });
 
   // ---------------- curtain (hides the light page on the first visit to a site) ----------------
   let curtain = null, curtainTimer = 0;
@@ -85,7 +90,7 @@
       imgStyle = document.createElement('style');
       imgStyle.className = 'nadir-images stylus'; // 'stylus' makes the engine leave these rules alone (it would darken the plate)
       imgStyle.textContent = Object.entries(NadirImageCSS).filter(([k]) => k !== 'dim' || settings.dimImages)
-        .map(([k, v]) => `img[data-nadir-t="${k}"],svg[data-nadir-t="${k}"],image[data-nadir-t="${k}"]{${v}}`).join('\n');
+        .map(([k, v]) => `img[data-nadir-t="${k}"],svg[data-nadir-t="${k}"],image[data-nadir-t="${k}"],video[data-nadir-t="${k}"]{${v}}`).join('\n');
       (document.head || document.documentElement).appendChild(imgStyle);
     }
     const run = () => {
@@ -142,43 +147,51 @@
     const rgb = m ? (m[0][0] === '#' ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [+m[1], +m[2], +m[3]]) : surf;
     return __nadirOklab(rgb);
   };
-  const REMOVE_MIN = 0.7;
+  const REMOVE_MIN = 0.72;
+  const SCRIM_MIN = 0.45;
   // im: the element's record (image features f, place on the page), when known
   function decide(r, kind, im) {
     if (!r) return 'keep';
-    if ((r.role === 'photo' || r.role === 'avatar') && r.rp >= 0.5) return r.role === 'photo' ? 'photo' : 'keep'; // 'photo' = keep (dimmable on request)
-    const p = r.probs || [1, 0, 0, 0];
+    const p = r.probs || [1, 0, 0, 0, 0];
     const f = im && im.f && im.f[26] ? im.f : null; // with pixel stats
     let t = r.t;
+    // v4: bright hero photo / illustration / backdrop DIRECTLY under dark DOM text -> dusk scrim ('scrim')
+    // Strictly requires darkTextOver(im, kind) so normal photos without overlaid dark text are NEVER dimmed!
+    const isBrightHero = f && (f[29] >= 0.58 || (f[45] || 0) >= 0.72 || (f[46] || 0) >= 0.72) && f[27] <= 0.35 && f[3] >= 0.06;
+    if (isBrightHero && (kind === 'img' || kind === 'bg') &&
+        ((t === 'scrim' && (p[4] || 0) >= SCRIM_MIN) || ((r.role === 'photo' || r.role === 'illustration' || r.role === 'backdrop') && f[29] >= 0.70)) &&
+        darkTextOver(im, kind)) {
+      if (kind === 'bg' && (p[3] || 0) >= REMOVE_MIN) return 'remove';
+      return 'scrim';
+    }
+    if ((r.role === 'photo' || r.role === 'avatar') && r.rp >= 0.5) return r.role === 'photo' ? 'photo' : 'keep'; // 'photo' = keep (dimmable on request)
     // drawn over a picture that is shown as it is (a title over a hero illustration, a logo on a photo): its real
     // surface does not change, so neither does the element
     if (t !== 'keep' && onShownImage(im)) return 'keep';
     // a surface that is light in the original and stays light in the dark design: the element is shown as designed.
     // Flipped (its dark ink made light) or removed, it would vanish against that surface
     if (t !== 'keep' && r.ulL >= 0.75 && r.udL >= 0.75) return 'keep';
-    // only CSS backgrounds can go, and only when the head is sure: taking an image away is the costly mistake. On
-    // held-out sites, removing at >= 70% confidence (else the best other option) cut wrong removals by 57%
-    if (t === 'remove' && (kind !== 'bg' || p[3] < REMOVE_MIN)) t = p[2] > Math.max(p[0], p[1]) ? 'adapt' : (p[1] > p[0] ? 'invert' : 'keep');
+    // only CSS backgrounds can go, and only when the head is sure: taking an image away is the costly mistake.
+    if (t === 'remove' && (kind !== 'bg' || (p[3] || 0) < REMOVE_MIN)) {
+      t = (p[2] || 0) > Math.max(p[0] || 0, p[1] || 0) ? 'adapt' : ((p[1] || 0) > (p[0] || 0) ? 'invert' : 'keep');
+    }
+    // if scrim didn't pass the bright-hero + darkTextOver check above, fall back cleanly to best of keep/invert/adapt
+    if (t === 'scrim') {
+      t = (p[2] || 0) > Math.max(p[0] || 0, p[1] || 0) ? 'adapt' : ((p[1] || 0) > (p[0] || 0) ? 'invert' : 'keep');
+    }
     // light graphics on transparency over a surface that is dark in the original and stays dark were drawn for that
-    // surface: flipped, they vanish into it. Held-out elements: keep acceptable 24 of 30 times, the flip 15
-    // An all-white opaque icon there is the same (adapting would take it for a white backing and remove it).
+    // surface: flipped, they vanish into it.
     if ((t === 'invert' || t === 'adapt') && f && r.ulL < 0.5 && r.udL < 0.5 &&
         ((f[29] >= 0.5 && f[34] < 0.5) || (f[29] >= 0.9 && f[33] < 0.02))) return 'keep';
-    // dark ink on transparency (a wordmark, a tagline) kept on a light surface that turns dark would vanish: the
-    // logo is adapted instead (neutral dark ink turns light, brand colours stay); an image without such ink is left
-    // as it is by the adaptation itself. Only when the head gives adapting a real chance, and not for a dark badge
-    // with white text in it (a black oval logo): that already reads on a dark page, flipped it becomes a light blob
-    // dark ink (combined neutral + dark chromatic navy/brown/forest wordmarks) on transparency kept on a light surface that turns dark
+    // dark ink (neutral + chromatic navy/royal-blue/brown/forest wordmarks) OR white-box logo on a light surface that turns dark
     const hasDarkInk = f && (f[33] + (f[41] || 0)) >= 0.08;
-    if (t === 'keep' && hasDarkInk && (kind === 'img' || kind === 'bg') && (r.role === 'logo' || r.role === 'text') && p[2] >= 0.12 &&
-        r.ulL >= 0.5 && r.udL < 0.4 && f[32] < 0.03 && f[27] >= 0.2 && f[34] < 0.5) return 'adapt:keep';
-    // a large light picture (a pale hero wash, light beams, a decorative supergraphic) kept as it is under text the
-    // dark palette turns light leaves that text unreadable: it goes dark with the page instead. A CSS background is
-    // removed when the head gives that a real chance, anything else gets the hue-preserving inversion
-    if (t === 'keep' && f && (r.role === 'illustration' || r.role === 'backdrop') && f[29] >= 0.7 && f[27] <= 0.3 && f[3] >= 0.08 && darkTextOver(im, kind)) {
-      return kind === 'bg' && p[3] >= 0.2 ? 'remove' : 'invert';
+    const hasWhiteBox = f && (f[42] || 0) >= 0.50 && f[27] < 0.12 && f[36] < 0.22;
+    if (t === 'keep' && (kind === 'img' || kind === 'bg') && (r.role === 'logo' || r.role === 'icon' || r.role === 'text') && r.ulL >= 0.5 && r.udL < 0.4) {
+      if (hasDarkInk && (p[2] || 0) >= 0.12 && f[32] < 0.03 && f[27] >= 0.2 && f[34] < 0.5) return 'adapt:keep';
+      if (hasWhiteBox && (p[2] || 0) >= 0.25) return 'adapt:keep';
+      if (hasDarkInk && ((p[2] || 0) + (p[1] || 0)) >= 0.45 && f[36] < 0.10) return (p[2] || 0) >= (p[1] || 0) ? 'adapt:invert' : 'invert';
     }
-    if (t === 'adapt') return 'adapt:' + (p[1] > p[0] ? 'invert' : 'keep'); // the fallback when there is nothing to adapt
+    if (t === 'adapt') return 'adapt:' + ((p[1] || 0) > (p[0] || 0) ? 'invert' : 'keep'); // the fallback when there is nothing to adapt
     return t;
   }
   // does dark text of the light design sit on this picture? (its element is found from its record; at most a few
@@ -239,7 +252,7 @@
   // them sits on that picture, not on the page surface the analysis found beneath it
   const shownImgs = [];
   function noteShown(im, t) {
-    if (!im || im.kind !== 'img' || !(im.w * im.h >= 4000) || (t !== 'keep' && t !== 'photo') || !im.f || !im.f[26] || im.f[27] > 0.05) return;
+    if (!im || (im.kind !== 'img' && !(im.kind === 'bg' && im.w * im.h >= 12000)) || !(im.w * im.h >= 4000) || (t !== 'keep' && t !== 'photo' && t !== 'scrim') || !im.f || !im.f[26] || im.f[27] > 0.05) return;
     if (shownImgs.length < 400) shownImgs.push({im, x: im.x, y: im.y, w: im.w, h: im.h});
   }
   const imgEl = (rec) => [...document.images].find((i) => (i.currentSrc || i.src) === rec.src &&
@@ -366,6 +379,7 @@
     if (!t) return null;
     if (t === 'keep' || t === 'photo') return 'keep';
     if (t === 'remove') return 'none';
+    if (t === 'scrim') return 'scrim';
     if (t === 'invert') return 'invert';
     if (t.startsWith('adapt')) {
       if (!adapted.has(src)) await adaptOne(src);
@@ -630,8 +644,9 @@
         iconRules.set(k + ps + ':chev', `${sel(k, ps)}{${decls.join(';')}}`);
       });
     }
-    // v3: context-aware elevation & control affordance guard (prevents #ffffff global collision flattening modals/inputs/buttons)
+    // v3/v4: context-aware elevation & affordance guard; defer rendered DOM rescue so async Dark Reader styles settle first
     scanAffordances();
+    scheduleRescue();
     const need = [];
     for (const c of contents) {
       const [el, , key, , src, crop, box] = c;
@@ -720,6 +735,113 @@
       el.setAttribute('data-nadir-aff', '1');
       const k = markOf(el);
       iconRules.set(k + ':aff', `${sel(k, '')}{background-color:rgb(${rgb[0]},${rgb[1]},${rgb[2]}) !important;border-color:rgba(255,255,255,${isModal ? '0.16' : '0.20'}) !important}`);
+    }
+  }
+  // v4: post-settle rendered DOM safety pass — catches the 2 edge cases global CSS color mapping misses
+  // AFTER Dark Reader's async stylesheets have finished painting (never racing async header/button rules!):
+  // (1) glaring un-darkened large white/off-white non-media blocks (oklch/color-mix/CSS-var/JS-injected inline backgrounds),
+  // (2) bright full-bleed hero <video> behind light DOM text -> apply tasteful dusk scrim.
+  let rescTimer = null;
+  function scheduleRescue() {
+    if (rescTimer) clearTimeout(rescTimer);
+    rescTimer = setTimeout(() => { rescTimer = null; rescueRenderedDOM(); flushIcons(); }, 450);
+  }
+  function rescueRenderedDOM() {
+    if (!document.body || !drOn || !map) return;
+    const parseCol = (s) => __nadirParseColor ? __nadirParseColor(s) : null;
+    // Pass A: large glaring white/off-white non-media containers (strictly neutral bright blocks missed by stylesheet lookup)
+    const blocks = document.querySelectorAll('div, section, article, aside, main, figure');
+    let checked = 0, fixed = 0;
+    for (const el of blocks) {
+      if (checked > 220 || fixed > 20) break;
+      if (el.hasAttribute('data-nadir-resc')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 160 || r.height < 80 || r.width * r.height < 28000) continue;
+      if (r.bottom < -200 || r.top > innerHeight * 2.5) continue;
+      checked++;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || +cs.opacity < 0.25) continue;
+      if (cs.backgroundImage && cs.backgroundImage !== 'none') continue;
+      const bg = parseCol(cs.backgroundColor);
+      if (!bg || bg[3] < 0.88) continue;
+      const lab = NadirMap.oklab(bg[0], bg[1], bg[2]);
+      // Strictly glaring white / near-white neutral surfaces (never touch colored brand cards or mid-tones)
+      const C = Math.hypot(lab[1], lab[2]);
+      if (lab[0] < 0.86 || C >= 0.08) { el.setAttribute('data-nadir-resc', '0'); continue; }
+      // Skip elements whose area is mainly a media/canvas/iframe surface
+      const mediaChild = el.querySelector('canvas, video, iframe');
+      if (mediaChild) {
+        const mr = mediaChild.getBoundingClientRect();
+        if (mr.width * mr.height >= 0.45 * r.width * r.height) { el.setAttribute('data-nadir-resc', '0'); continue; }
+      }
+      const mapped = map.lookup('bg', bg[0], bg[1], bg[2], bg[3]);
+      let darkCss = mapped;
+      if (mapped) {
+        const mc = parseCol(mapped);
+        if (mc && NadirMap.oklab(mc[0], mc[1], mc[2])[0] > 0.45) darkCss = null;
+      }
+      if (!darkCss) {
+        const drgb = NadirMap.toRgb(0.18, lab[1] * 0.35, lab[2] * 0.35);
+        darkCss = `rgb(${drgb[0]}, ${drgb[1]}, ${drgb[2]})`;
+      }
+      el.setAttribute('data-nadir-resc', '1');
+      const k = markOf(el);
+      const elFg = parseCol(cs.color);
+      const liftSelf = elFg && elFg[3] > 0.35 && NadirMap.oklab(elFg[0], elFg[1], elFg[2])[0] < 0.56;
+      iconRules.set(k + ':rescbg', `${sel(k, '')}{background-color:${darkCss} !important${liftSelf ? ';color:#e6e9f0 !important' : ''}}`);
+      // Lift dark text inside this newly-darkened container so headings/body stay crisp!
+      let lifted = 0;
+      for (const ch of el.querySelectorAll('h1, h2, h3, h4, h5, h6, p, span, a, li, td, th, label, button, div')) {
+        if (lifted >= 60) break;
+        if (ch.hasAttribute('data-nadir-rtxt') || ch.childElementCount > 4) continue;
+        if (!(ch.textContent || '').trim()) continue;
+        const ccs = getComputedStyle(ch);
+        if (ccs.visibility === 'hidden' || +ccs.opacity < 0.25) continue;
+        // Skip descendants inside an un-rescued opaque colored pill/button
+        let hasOwnBg = false;
+        for (let a = ch; a && a !== el; a = a.parentElement) {
+          if (a.getAttribute('data-nadir-resc') === '1') break;
+          const abc = parseCol(getComputedStyle(a).backgroundColor);
+          if (abc && abc[3] >= 0.7 && NadirMap.oklab(abc[0], abc[1], abc[2])[0] > 0.55) { hasOwnBg = true; break; }
+        }
+        if (hasOwnBg) continue;
+        const cfg = parseCol(ccs.color);
+        if (!cfg || cfg[3] < 0.35) continue;
+        const cfgL = NadirMap.oklab(cfg[0], cfg[1], cfg[2])[0];
+        if (cfgL < 0.56) {
+          let lightCss = map.lookup('text', cfg[0], cfg[1], cfg[2], cfg[3]);
+          if (lightCss) {
+            const lc = parseCol(lightCss);
+            if (!lc || NadirMap.oklab(lc[0], lc[1], lc[2])[0] < 0.68) lightCss = null;
+          }
+          if (!lightCss) lightCss = cfgL < 0.35 ? '#eef0f5' : '#b8beca';
+          ch.setAttribute('data-nadir-rtxt', '1');
+          const ck = markOf(ch);
+          iconRules.set(ck + ':resctxt', `${sel(ck, '')}{color:${lightCss} !important}`);
+          lifted++;
+        }
+      }
+      fixed++;
+    }
+    // Pass C: bright full-bleed hero <video> behind light DOM text -> apply tasteful dusk scrim
+    for (const vid of document.querySelectorAll('video')) {
+      if (vid.hasAttribute('data-nadir-t')) continue;
+      const r = vid.getBoundingClientRect();
+      if (r.width * r.height < 80000 || r.top > innerHeight) continue;
+      // Check if light DOM text overlaps this hero video without its own opaque card
+      const cx = Math.min(innerWidth - 1, Math.max(0, r.left + r.width * 0.5));
+      const cy = Math.min(innerHeight - 1, Math.max(0, r.top + Math.min(r.height * 0.35, 220)));
+      const stack = document.elementsFromPoint(cx, cy);
+      let hasLightText = false;
+      for (const e of stack) {
+        if (e === vid) break;
+        const s = (e.textContent || '').trim();
+        if (s.length >= 16) {
+          const fc = parseCol(getComputedStyle(e).color);
+          if (fc && NadirMap.oklab(fc[0], fc[1], fc[2])[0] > 0.65) { hasLightText = true; break; }
+        }
+      }
+      if (hasLightText) vid.setAttribute('data-nadir-t', 'scrim');
     }
   }
 
@@ -852,8 +974,11 @@
 
   async function imageStats(page) {
     if (!page.images.length) return;
-    // the screenshot must show the light page: never while the engine is active (revisits reuse cached SVG decisions)
-    const wantShot = isTop && !drOn && page.images.some((im) => im.kind === 'svg' && im.useExt && im.vy >= 0 && im.vy + im.h <= innerHeight);
+    // the screenshot must show the light page: never while the engine is active (revisits reuse cached decisions)
+    const wantShot = isTop && !drOn && !document.hidden && page.images.some((im) =>
+      (im.kind === 'svg' && im.useExt && im.vy >= 0 && im.vy + im.h <= innerHeight) ||
+      (im.w * im.h >= 40000 && im.darkTextOver && im.vy < innerHeight && im.vy + im.h > 0)
+    );
     let restore = null;
     if (wantShot && curtain) { curtain.style.transition = 'none'; curtain.style.opacity = '0'; await frames(2); restore = () => { if (curtain) { curtain.style.opacity = '1'; curtain.style.transition = ''; } }; }
     const pr = send({type: 'imgstats', images: page.images, wantShot, dims: {vw: page.vw, vh: page.vh, docH: page.docH}, dpr: devicePixelRatio});
@@ -866,7 +991,7 @@
     await imageStats(page);
     mark('imgstats');
     const slim = {vw: page.vw, vh: page.vh, docH: page.docH, darkness: page.darkness, canvasDark: page.canvasDark, stats: page.stats,
-      tokens: page.tokens, rel: page.rel, images: page.images.map((im) => ({f: im.f, thumb: im.thumb, thumb64: im.thumb64 || null, underTok: im.underTok, w: im.w, h: im.h, kind: im.kind, src: im.src}))};
+      tokens: page.tokens, rel: page.rel, images: page.images.map((im) => ({f: im.f, thumb: im.thumb, thumb64: im.thumb64 || null, ctx64: im.ctx64 || null, underTok: im.underTok, w: im.w, h: im.h, kind: im.kind, src: im.src}))};
     const res = await send({type: 'infer', page: slim});
     if (!res || res.error) throw new Error('inference failed: ' + (res && res.error));
     const entry = {mode: 'model', v: MODEL_VERSION, t: Date.now(), tokens: page.tokens.slice(0, 256).map((t) => ({role: t.role, rgba: t.rgba})),

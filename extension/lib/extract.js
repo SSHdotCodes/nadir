@@ -699,7 +699,7 @@
       return false;
     };
     const calcDarkTextOver = (im) => {
-      if (!darkTextBoxes.length || im.w * im.h < 2500) return 0;
+      if (!darkTextBoxes.length || im.w * im.h < 2500) return {flag: 0, chars: 0};
       const x0 = im.x, y0 = im.y, x1 = im.x + im.w, y1 = im.y + im.h;
       let chars = 0;
       for (let k = 0; k < darkTextBoxes.length; k++) {
@@ -709,9 +709,9 @@
         if (ix <= 0 || iy <= 0 || ix * iy < 0.45 * tb.w * tb.h) continue;
         if (hasOwnOpaqueSurf(tb.el, im.el, im.el && im.el.parentElement)) continue;
         chars += tb.n;
-        if (chars >= 12) return 1;
+        if (chars >= 120) break;
       }
-      return 0;
+      return {flag: chars >= 12 ? 1 : 0, chars};
     };
     const calcOverOpaqueImg = (im) => {
       if (im.kind !== 'img' || !(im.w > 0) || !bigImgs.length) return 0;
@@ -745,12 +745,13 @@
       const meta = im.kind === 'svg' ? (im.svgMeta || '') : ((el.getAttribute && (el.getAttribute('alt') || '')) + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.id || '') + ' ' + (im.src.split('?')[0].split('/').pop() || '')).toLowerCase();
       const ext = im.kind === 'svg' ? 'svg' : (im.src.split('?')[0].match(/\.(svg|png|jpe?g|webp|gif|avif|ico)$/i) || [, ''])[1].toLowerCase();
       const under = oklab(im.rec.surf);
+      const dto = calcDarkTextOver(im);
       const o = {src: im.src.slice(0, opts.srcMax), kind: im.kind, x: Math.round(im.x), y: Math.round(im.y), w: Math.round(im.w), h: Math.round(im.h), count: 1, areaSum: im.area,
         nw: el.naturalWidth || 0, nh: el.naturalHeight || 0, homeLink, inLink: im.rec.inLink ? 1 : 0, header: (im.rec.region & 3) ? 1 : 0, footer: (im.rec.region & 4) ? 1 : 0,
         logo: /logo|brand|wordmark/.test(meta) ? 1 : 0, icon: /icon|ico\b|glyph|arrow|chevron|caret|svg/.test(meta) ? 1 : 0, avatar: /avatar|profile|user/.test(meta) ? 1 : 0,
         ext, underTok: im.rec.surfTok && im.rec.surfTok.i >= 0 ? im.rec.surfTok.i : -1, under,
         surf: im.rec.surf.slice(0, 3).map(Math.round), vy: Math.round(im.y - sy), vx: Math.round(im.x - sx), useExt: im.useExt ? 1 : 0,
-        darkTextOver: calcDarkTextOver(im), overOpaqueImg: calcOverOpaqueImg(im),
+        darkTextOver: dto.flag, darkTextChars: dto.chars, overOpaqueImg: calcOverOpaqueImg(im),
         alt: opts.describe ? ((el.getAttribute && el.getAttribute('alt')) || '').slice(0, 60) : undefined,
         cropPx: im.cropPx || undefined, pseudo: im.pseudo || undefined,
         stats: null, thumb: null};
@@ -860,7 +861,10 @@
     const d = ctx.getImageData(0, 0, S64, S64).data;
     if (opts.elemThumbSize) o.thumb64 = Array.from(d);
     let n = 0, tr = 0, semi = 0, Ls = 0, L2 = 0, Cs = 0, white = 0, black = 0, darkChrom = 0, ringA = 0, ringL = 0, ringLight = 0, ringOpq = 0, ringN = 0, total = 0;
+    let topLs = 0, topN = 0, cenLs = 0, cenN = 0, satN = 0, edgeSum = 0, edgeN = 0;
     const x0 = Math.floor((S64 - dw) / 2), y0 = Math.floor((S64 - dh) / 2);
+    const lGrid = new Float32Array(S64 * S64).fill(-1);
+    const lList = [];
     const qset = new Set();
     for (let y = y0; y < y0 + dh; y++) for (let x = x0; x < x0 + dw; x++) {
       const i = (y * S64 + x) * 4; const a = d[i + 3] / 255; total++;
@@ -871,19 +875,33 @@
       const lab = oklab([d[i], d[i + 1], d[i + 2]]);
       const C = Math.hypot(lab[1], lab[2]);
       n++; Ls += lab[0]; L2 += lab[0] * lab[0]; Cs += C;
+      lGrid[y * S64 + x] = lab[0]; lList.push(lab[0]);
+      if (y < y0 + Math.max(1, dh * 0.25)) { topLs += lab[0]; topN++; }
+      if (x >= x0 + dw * 0.25 && x < x0 + dw * 0.75 && y >= y0 + dh * 0.25 && y < y0 + dh * 0.75) { cenLs += lab[0]; cenN++; }
+      if (C >= 0.12) satN++;
       if (lab[0] > 0.92 && C < 0.035) white++;
       if (lab[0] < 0.35 && C < 0.05) black++;
-      else if (lab[0] < 0.46 && C >= 0.05 && C < 0.18) darkChrom++;
+      else if (lab[0] < 0.48 && C >= 0.05 && C < 0.28) darkChrom++;
       if (ring) {
         ringL += lab[0]; ringOpq++;
         if (lab[0] > 0.90 && C < 0.04) ringLight++;
       }
       qset.add((d[i] >> 5) << 6 | (d[i + 1] >> 5) << 3 | (d[i + 2] >> 5));
     }
+    for (let y = y0; y < y0 + dh - 1; y++) for (let x = x0; x < x0 + dw - 1; x++) {
+      const c = lGrid[y * S64 + x];
+      if (c < 0) continue;
+      const rx = lGrid[y * S64 + x + 1], dy = lGrid[(y + 1) * S64 + x];
+      if (rx >= 0) { edgeSum += Math.abs(c - rx); edgeN++; }
+      if (dy >= 0) { edgeSum += Math.abs(c - dy); edgeN++; }
+    }
+    let p90L = 0;
+    if (lList.length) { lList.sort((a, b) => a - b); p90L = lList[Math.min(lList.length - 1, Math.floor(lList.length * 0.9))]; }
     const mL = n ? Ls / n : 0;
     o.stats = {transp: total ? tr / total : 0, semi: total ? semi / total : 0, meanL: mL, stdL: n ? Math.sqrt(Math.max(0, L2 / n - mL * mL)) : 0,
       meanC: n ? Cs / n : 0, white: n ? white / n : 0, black: n ? black / n : 0, darkChrom: n ? darkChrom / n : 0,
-      ringA: ringN ? ringA / ringN : 0, ringL: ringOpq ? ringL / ringOpq : 0, ringLight: ringOpq ? ringLight / ringOpq : 0, colors: qset.size / 512};
+      ringA: ringN ? ringA / ringN : 0, ringL: ringOpq ? ringL / ringOpq : 0, ringLight: ringOpq ? ringLight / ringOpq : 0, colors: qset.size / 512,
+      topL: topN ? topLs / topN : mL, centerL: cenN ? cenLs / cenN : mL, p90L, satShare: n ? satN / n : 0, edgeContrast: edgeN ? Math.min(1, (edgeSum / edgeN) * 6) : 0};
     if (opts.bigThumbSize) o.big = drawThumbSrc(img, IW, IH, opts.bigThumbSize, 0).c.toDataURL('image/png');
   }
   function imageFeatures(o, vw, vh, docH) {
@@ -900,12 +918,39 @@
       o.kind === 'pseudo' ? 1 : 0, o.cropPx ? 1 : 0,
       // v3 extra features (indices 41..44)
       s.darkChrom || 0, s.ringLight || 0, o.darkTextOver || 0, o.overOpaqueImg || 0,
+      // v4 extra features (indices 45..51): bright-region & context awareness for scrim / UI mockups
+      s.topL || 0, s.centerL || 0, s.p90L || 0, s.satShare || 0,
+      Math.min(1, (o.darkTextChars || (o.darkTextOver ? 24 : 0)) / 80),
+      s.edgeContrast || 0, o.hasCtxPatch ? 1 : 0,
     ]);
   }
   const sanitize = (f) => f.map((v) => (Number.isFinite(+v) ? +v : 0));
 
+  // v4: extract a 64x64x3 RGB local page context patch (2.2x expanded square around element in viewport shot)
+  function extractCtxPatch(o, shotImg, dpr) {
+    if (!shotImg || !(o.w >= 4 && o.h >= 4)) return null;
+    const SW = shotImg.naturalWidth, SH = shotImg.naturalHeight;
+    const vx = (o.vx != null ? o.vx : o.x) * dpr, vy = (o.vy != null ? o.vy : o.y) * dpr;
+    const vw = o.w * dpr, vh = o.h * dpr;
+    if (vy + vh <= 0 || vy >= SH || vx + vw <= 0 || vx >= SW) return null;
+    const cx = vx + vw / 2, cy = vy + vh / 2;
+    const side = Math.min(Math.max(SW, SH), Math.max(96 * dpr, Math.max(vw, vh) * 2.2));
+    const sx = Math.max(0, Math.min(SW - 1, Math.round(cx - side / 2)));
+    const sy = Math.max(0, Math.min(SH - 1, Math.round(cy - side / 2)));
+    const sw = Math.max(1, Math.min(SW - sx, Math.round(side)));
+    const sh = Math.max(1, Math.min(SH - sy, Math.round(side)));
+    if (sw < 8 || sh < 8) return null;
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+    const ctx = c.getContext('2d', {willReadFrequently: true});
+    ctx.drawImage(shotImg, sx, sy, sw, sh, 0, 0, 64, 64);
+    const rgba = ctx.getImageData(0, 0, 64, 64).data;
+    const rgb = new Array(64 * 64 * 3);
+    for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) { rgb[j] = rgba[i]; rgb[j + 1] = rgba[i + 1]; rgb[j + 2] = rgba[i + 2]; }
+    return rgb;
+  }
+
   // Compute pixel stats for a list of image entries outside the page (helper page / extension offscreen document).
-  // opts.fetchImage(src) -> Blob; opts.shot: dataURL of the viewport screenshot (for inline-SVG crops).
+  // opts.fetchImage(src) -> Blob; opts.shot: dataURL of the viewport screenshot (for inline-SVG crops & v4 ctx64 patches).
   async function defaultFetch(src) {
     const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 6000);
     try { const r = await fetch(src, {signal: ac.signal, credentials: 'omit'}); if (!r.ok) return null; const b = await r.blob(); return b.size > 8e6 ? null : b; }
@@ -914,11 +959,15 @@
   async function imageStatsStandalone(list, opts) {
     opts = Object.assign({thumbSize: 32, elemThumbSize: 0, bigThumbSize: 0, concurrency: 8, fetchImage: defaultFetch}, opts || {});
     let shotImg = null;
-    if (opts.shot && list.some(o => o.kind === 'svg')) shotImg = await loadViaImg(opts.shot);
-    // inline-SVG crops first (local, fast), then fetched images with limited concurrency
+    if (opts.shot && (opts.elemThumbSize || list.some(o => o.kind === 'svg'))) shotImg = await loadViaImg(opts.shot);
+    const dpr = opts.dpr || 1;
+    // inline-SVG crops first (local, fast), plus v4 local page-context crops for above-the-fold elements
     for (const o of list) {
+      if (shotImg && opts.elemThumbSize) {
+        const patch = extractCtxPatch(o, shotImg, dpr);
+        if (patch) { o.ctx64 = patch; o.hasCtxPatch = 1; }
+      }
       if (o.kind !== 'svg' || !shotImg) continue;
-      const dpr = opts.dpr || 1;
       if (o.vy < 0 || (o.vy + o.h) * dpr > shotImg.naturalHeight + 1 || o.w < 2 || o.h < 2) continue;
       cropStats(o, shotImg, opts);
     }
@@ -926,7 +975,7 @@
     let k = 0;
     const run = async () => { while (k < raster.length) { const o = raster[k++]; await imageStats([o], opts); } };
     await Promise.all(Array.from({length: opts.concurrency}, run));
-    return list.map(o => ({stats: o.stats || null, thumb: o.thumb || null, thumb64: o.thumb64 || null, big: o.big || null, nw: o.nw, nh: o.nh, err: o.err}));
+    return list.map(o => ({stats: o.stats || null, thumb: o.thumb || null, thumb64: o.thumb64 || null, ctx64: o.ctx64 || null, hasCtxPatch: o.hasCtxPatch || 0, big: o.big || null, nw: o.nw, nh: o.nh, err: o.err}));
   }
   // inline SVGs: crop the rendered element from a screenshot; alpha is keyed off the surface colour beneath it
   function cropStats(o, shot, opts) {

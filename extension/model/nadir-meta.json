@@ -1,9 +1,23 @@
 {
-  "version": "3.0.0",
-  "temperature": 1.094,
-  "page_params": 9118406,
-  "elem_params": 894221,
-  "total_params": 10012627,
-  "page_int8_mb": 10.09,
-  "elem_int8_mb": 1.22
+ "temperature": 1.101,
+ "treat": [
+  "keep",
+  "invert",
+  "adapt",
+  "remove",
+  "scrim"
+ ],
+ "img_roles": [
+  "photo",
+  "illustration",
+  "diagram",
+  "logo",
+  "icon",
+  "text",
+  "backdrop",
+  "avatar",
+  "ui"
+ ],
+ "fi": 52,
+ "version": "4.0.0"
 }

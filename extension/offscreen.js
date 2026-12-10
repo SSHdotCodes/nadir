@@ -4,6 +4,12 @@ const MODEL_URL = chrome.runtime.getURL('model/nadir.onnx');
 const ELEM_URL = chrome.runtime.getURL('model/nadir-elem.onnx');
 const META_URL = chrome.runtime.getURL('model/nadir-meta.json');
 let sessionP = null, elemP = null, metaP = null;
+let pageQ = Promise.resolve(), elemQ = Promise.resolve();
+const serial = (isElem, fn) => {
+  const next = (isElem ? elemQ : pageQ).then(fn, fn);
+  if (isElem) elemQ = next.catch(() => {}); else pageQ = next.catch(() => {});
+  return next;
+};
 let stats = {runs: 0, ms: 0, elemRuns: 0, elemMs: 0, threads: 1, backend: 'wasm'};
 
 function setup() {
@@ -46,7 +52,7 @@ async function classify(items, ctx) {
     const feeds = {};
     for (const [name, [data, dims]] of Object.entries(built.feeds)) feeds[name] = tensor(data, dims);
     const t0 = performance.now();
-    const r = await sess.run(feeds);
+    const r = await serial(true, () => sess.run(feeds));
     stats.elemRuns++; stats.elemMs += performance.now() - t0;
     out.push(...NadirInfer.decodeElements(r.treat_logits.data, r.role_logits.data, part.length, m.temperature));
   }
@@ -59,7 +65,7 @@ async function infer(page) {
   const feeds = {};
   for (const [name, [data, dims]] of Object.entries(built.feeds)) feeds[name] = tensor(data, dims);
   const t0 = performance.now();
-  const out = await sess.run(feeds);
+  const out = await serial(false, () => sess.run(feeds));
   const ms = performance.now() - t0;
   stats.runs++; stats.ms += ms;
   const res = NadirInfer.decode(page, built, {lab: out.lab.data, alpha_logit: out.alpha_logit.data});
@@ -80,9 +86,14 @@ async function infer(page) {
 async function imgstats(images, shot, dims, dpr, budget) {
   // analysis is bounded: whatever is not done in time is sent without pixel stats (the model handles that)
   const work = __nadirImageStats(images, {shot, dpr: dpr || 1, elemThumbSize: 64, bigThumbSize: 0, concurrency: 10});
-  const res = await Promise.race([work, new Promise((r) => setTimeout(() => r(null), budget || 750))]) || images.map((o) => ({stats: o.stats || null, thumb: o.thumb || null, thumb64: o.thumb64 || null}));
+  const res = await Promise.race([work, new Promise((r) => setTimeout(() => r(null), budget || 750))]) || images.map((o) => ({stats: o.stats || null, thumb: o.thumb || null, thumb64: o.thumb64 || null, ctx64: o.ctx64 || null, hasCtxPatch: o.hasCtxPatch || 0}));
   images.forEach((o, i) => { Object.assign(o, res[i]); o.f = dims ? __nadirImageFeatures(o, dims.vw, dims.vh, dims.docH) : null; });
-  return images.map(o => ({stats: o.stats, thumb: o.thumb, thumb64: o.thumb64, f: o.f}));
+  let ctxSent = 0;
+  return images.map(o => {
+    const keepCtx = !!(o.ctx64 && (o.w * o.h >= 40000) && ctxSent < 6);
+    if (keepCtx) ctxSent++;
+    return {stats: o.stats, thumb: o.thumb, thumb64: o.thumb64, ctx64: keepCtx ? o.ctx64 : null, hasCtxPatch: keepCtx ? 1 : 0, f: o.f};
+  });
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {

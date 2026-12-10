@@ -135,7 +135,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'imgstats': {
         await refererFor((msg.images || []).map((o) => o.src), pageOf(sender));
         let shot = null;
-        if (msg.wantShot && sender.tab) {
+        if (msg.wantShot && sender.tab && sender.tab.active) {
           try { shot = await chrome.tabs.captureVisibleTab(sender.tab.windowId, {format: 'png'}); } catch (e) { shot = null; }
         }
         return toOffscreen({type: 'imgstats', images: msg.images, shot, dims: msg.dims, dpr: msg.dpr, budget: msg.budget});
