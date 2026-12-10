@@ -739,35 +739,51 @@
   }
   // v4: post-settle rendered DOM safety pass — catches the 2 edge cases global CSS color mapping misses
   // AFTER Dark Reader's async stylesheets have finished painting (never racing async header/button rules!):
-  // (1) glaring un-darkened large white/off-white non-media blocks (oklch/color-mix/CSS-var/JS-injected inline backgrounds),
-  // (2) bright full-bleed hero <video> behind light DOM text -> apply tasteful dusk scrim.
-  let rescTimer = null;
-  function scheduleRescue() {
+  // (1) glaring un-darkened large white/pastel non-media blocks (oklch/lab/color-mix/CSS-var/JS-injected inline backgrounds),
+  // (2) bright full-bleed hero <video> behind light DOM text -> apply tasteful dusk scrim (sampling video frame brightness when readable).
+  let rescTimer = null, rescScrollBound = false;
+  function scheduleRescue(delay) {
     if (rescTimer) clearTimeout(rescTimer);
-    rescTimer = setTimeout(() => { rescTimer = null; rescueRenderedDOM(); flushIcons(); }, 450);
+    rescTimer = setTimeout(() => { rescTimer = null; rescueRenderedDOM(); writeIconRules(); }, delay != null ? delay : 450);
+    if (!rescScrollBound) {
+      rescScrollBound = true;
+      addEventListener('scroll', () => { if (drOn && !rescTimer) scheduleRescue(300); }, {passive: true});
+    }
+  }
+  function videoAvgL(vid) {
+    try {
+      if (!vid.videoWidth || !vid.videoHeight) return -1;
+      const c = document.createElement('canvas'); c.width = 16; c.height = 16;
+      const g = c.getContext('2d', {willReadFrequently: true});
+      g.drawImage(vid, 0, 0, 16, 16);
+      const d = g.getImageData(0, 0, 16, 16).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) sum += NadirMap.oklab(d[i], d[i + 1], d[i + 2])[0];
+      return sum / (d.length / 4);
+    } catch (e) { return -1; }
   }
   function rescueRenderedDOM() {
     if (!document.body || !drOn || !map) return;
     const parseCol = (s) => __nadirParseColor ? __nadirParseColor(s) : null;
-    // Pass A: large glaring white/off-white non-media containers (strictly neutral bright blocks missed by stylesheet lookup)
+    // Pass A: large glaring white/pastel non-media containers (e.g. Tailwind lab()/oklch() mockups & pastel blocks missed by stylesheet lookup)
     const blocks = document.querySelectorAll('div, section, article, aside, main, figure');
     let checked = 0, fixed = 0;
     for (const el of blocks) {
-      if (checked > 220 || fixed > 20) break;
+      if (checked > 260 || fixed > 25) break;
       if (el.hasAttribute('data-nadir-resc')) continue;
       const r = el.getBoundingClientRect();
-      if (r.width < 160 || r.height < 80 || r.width * r.height < 28000) continue;
-      if (r.bottom < -200 || r.top > innerHeight * 2.5) continue;
+      if (r.width < 150 || r.height < 75 || r.width * r.height < 24000) continue;
+      if (r.bottom < -150 || r.top > innerHeight * 2.2) continue;
       checked++;
       const cs = getComputedStyle(el);
       if (cs.visibility === 'hidden' || +cs.opacity < 0.25) continue;
       if (cs.backgroundImage && cs.backgroundImage !== 'none') continue;
       const bg = parseCol(cs.backgroundColor);
-      if (!bg || bg[3] < 0.88) continue;
+      if (!bg || bg[3] < 0.82) continue;
       const lab = NadirMap.oklab(bg[0], bg[1], bg[2]);
-      // Strictly glaring white / near-white neutral surfaces (never touch colored brand cards or mid-tones)
+      // Strictly glaring white / off-white / bright pastel surfaces (never touch saturated brand banners or mid-tones)
       const C = Math.hypot(lab[1], lab[2]);
-      if (lab[0] < 0.86 || C >= 0.08) { el.setAttribute('data-nadir-resc', '0'); continue; }
+      if (lab[0] < 0.84 || C >= 0.14) { el.setAttribute('data-nadir-resc', '0'); continue; }
       // Skip elements whose area is mainly a media/canvas/iframe surface
       const mediaChild = el.querySelector('canvas, video, iframe');
       if (mediaChild) {
@@ -827,22 +843,102 @@
     for (const vid of document.querySelectorAll('video')) {
       if (vid.hasAttribute('data-nadir-t')) continue;
       const r = vid.getBoundingClientRect();
-      if (r.width * r.height < 80000 || r.top > innerHeight) continue;
-      // Check if light DOM text overlaps this hero video without its own opaque card
-      const cx = Math.min(innerWidth - 1, Math.max(0, r.left + r.width * 0.5));
-      const cy = Math.min(innerHeight - 1, Math.max(0, r.top + Math.min(r.height * 0.35, 220)));
-      const stack = document.elementsFromPoint(cx, cy);
+      if (r.width * r.height < 80000 || r.top > innerHeight || r.bottom < 0) continue;
+      const avgL = videoAvgL(vid);
+      if (avgL >= 0 && avgL < 0.52) continue; // already a dark video — leave untouched!
+      // Check if visible light DOM text overlaps this hero video without its own opaque dark backing
       let hasLightText = false;
-      for (const e of stack) {
-        if (e === vid) break;
+      const cand = document.querySelectorAll('h1, h2, h3, p, a, span');
+      let seen = 0;
+      for (const e of cand) {
+        if (seen > 180) break;
+        if (e.childElementCount > 3) continue;
         const s = (e.textContent || '').trim();
-        if (s.length >= 16) {
-          const fc = parseCol(getComputedStyle(e).color);
-          if (fc && NadirMap.oklab(fc[0], fc[1], fc[2])[0] > 0.65) { hasLightText = true; break; }
+        if (s.length < 10) continue;
+        const er = e.getBoundingClientRect();
+        if (!er.width || !er.height) continue;
+        const ix = Math.min(er.right, r.right) - Math.max(er.left, r.left);
+        const iy = Math.min(er.bottom, r.bottom) - Math.max(er.top, r.top);
+        if (ix <= 0 || iy <= 0 || ix * iy < 0.5 * er.width * er.height) continue;
+        seen++;
+        const ecs = getComputedStyle(e);
+        if (ecs.visibility === 'hidden' || +ecs.opacity < 0.25) continue;
+        // Skip text inside its own opaque card/button (stop at lowest common ancestor containing vid!)
+        let own = false;
+        for (let a = e; a && a !== document.body; a = a.parentElement) {
+          if (a.contains(vid)) break;
+          const abc = parseCol(getComputedStyle(a).backgroundColor);
+          if (abc && abc[3] >= 0.6) { own = true; break; }
+        }
+        if (own) continue;
+        const fc = parseCol(ecs.color);
+        if (fc && fc[3] > 0.4 && NadirMap.oklab(fc[0], fc[1], fc[2])[0] > 0.65) { hasLightText = true; break; }
+      }
+      if (hasLightText) {
+        vid.setAttribute('data-nadir-t', 'scrim');
+        // If video is very bright (avgL > 0.72), strengthen scrim slightly so white hero text is razor crisp
+        if (avgL > 0.72) {
+          const k = markOf(vid);
+          iconRules.set(k + ':vscrim', `${sel(k, '')}{filter:brightness(0.42) contrast(1.08) saturate(0.95) !important}`);
         }
       }
-      if (hasLightText) vid.setAttribute('data-nadir-t', 'scrim');
     }
+  }
+  function ensureImgStyle() {
+    if (imgStyle) return;
+    imgStyle = document.createElement('style');
+    imgStyle.className = 'nadir-images stylus';
+    imgStyle.textContent = Object.entries(NadirImageCSS).filter(([k]) => k !== 'dim' || settings.dimImages)
+      .map(([k, v]) => `img[data-nadir-t="${k}"],svg[data-nadir-t="${k}"],image[data-nadir-t="${k}"],video[data-nadir-t="${k}"]{${v}}`).join('\n');
+    (document.head || document.documentElement).appendChild(imgStyle);
+  }
+  // Lightweight hero-video scrim rescue even for native dark themes whose unfinished .dark class traps white text on bright daytime sky <video>s
+  function rescueNativeHeroVideos() {
+    const parseCol = (s) => __nadirParseColor ? __nadirParseColor(s) : null;
+    const run = () => {
+      let touched = false;
+      for (const vid of document.querySelectorAll('video')) {
+        if (vid.hasAttribute('data-nadir-t')) continue;
+        const r = vid.getBoundingClientRect();
+        if (r.width * r.height < 80000 || r.top > innerHeight || r.bottom < 0) continue;
+        const avgL = videoAvgL(vid);
+        if (avgL < 0.65) continue;
+        let hasLightText = false;
+        for (const e of document.querySelectorAll('h1, h2, h3, p, a, span')) {
+          if (e.childElementCount > 3) continue;
+          const s = (e.textContent || '').trim();
+          if (s.length < 10) continue;
+          const er = e.getBoundingClientRect();
+          if (!er.width || !er.height) continue;
+          const ix = Math.min(er.right, r.right) - Math.max(er.left, r.left);
+          const iy = Math.min(er.bottom, r.bottom) - Math.max(er.top, r.top);
+          if (ix <= 0 || iy <= 0 || ix * iy < 0.5 * er.width * er.height) continue;
+          const ecs = getComputedStyle(e);
+          if (ecs.visibility === 'hidden' || +ecs.opacity < 0.25) continue;
+          let own = false;
+          for (let a = e; a && a !== document.body; a = a.parentElement) {
+            if (a.contains(vid)) break;
+            const abc = parseCol(getComputedStyle(a).backgroundColor);
+            if (abc && abc[3] >= 0.6) { own = true; break; }
+          }
+          if (own) continue;
+          const fc = parseCol(ecs.color);
+          if (fc && fc[3] > 0.4 && NadirMap.oklab(fc[0], fc[1], fc[2])[0] > 0.68) { hasLightText = true; break; }
+        }
+        if (hasLightText) {
+          ensureImgStyle();
+          vid.setAttribute('data-nadir-t', 'scrim');
+          if (avgL > 0.72) {
+            const k = markOf(vid);
+            iconRules.set(k + ':vscrim', `${sel(k, '')}{filter:brightness(0.42) contrast(1.08) saturate(0.95) !important}`);
+          }
+          touched = true;
+        }
+      }
+      if (touched) writeIconRules();
+    };
+    setTimeout(run, 350);
+    setTimeout(run, 1200);
   }
 
   // ---------------- site's own dark theme ----------------
@@ -1074,7 +1170,7 @@
         touched = true;
         await sleep(350); await frames(2);
         const p3 = await extractNow();
-        if (DARK_THRESHOLD(p3.darkness)) { await saveSite({mode: 'class', sel, t: Date.now()}); hideCurtain(); return report('native', {sel}); }
+        if (DARK_THRESHOLD(p3.darkness)) { await saveSite({mode: 'class', sel, t: Date.now()}); hideCurtain(); rescueNativeHeroVideos(); return report('native', {sel}); }
         toggle.revert();
         await frames(1);
       }
@@ -1139,6 +1235,7 @@
         await stylesReady(2500); await sleep(300);
         const p = await extractNow();
         if (!DARK_THRESHOLD(p.darkness)) { toggle.revert(); site = null; return await fresh(); }
+        rescueNativeHeroVideos();
         return report('native', {sel: site.sel});
       }
       if (site && site.mode === 'dark') {
