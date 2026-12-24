@@ -144,9 +144,10 @@ palette; ads that remain are treated as images and never recoloured.
   JavaScript.
 - `tabs` lets Nadir take a screenshot of the active visible tab only when needed to measure inline SVG logos or
   large hero images with overlaid text while the page is still light; the screenshot never leaves the extension.
-- `declarativeNetRequestWithHostAccess` gives the extension's own requests for a page's images and stylesheets the
-  page's origin as the Referer, as the page's own requests had (some sites refuse image requests without one). These
-  rules apply only to requests the extension itself makes, never to the page's requests.
+- `declarativeNetRequestWithHostAccess`: the extension's own requests for a page's images and stylesheets carry no
+  Referer. When a host refuses one (some serve images only to their own pages), it is asked once more with the page's
+  origin as the Referer, as the page's own request had, unless the page or the element sets a no-referrer policy.
+  These rules apply only to requests the extension itself makes, never to the page's requests.
 - `storage` and `unlimitedStorage` hold the per-site cache and your settings.
 
 ## How it works

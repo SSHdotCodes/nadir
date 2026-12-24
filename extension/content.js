@@ -24,6 +24,17 @@
   const t0 = performance.now();
   const timing = {};
   const mark = (k) => { timing[k] = Math.round(performance.now() - t0); };
+  // the files whose hosts the page does not tell its address: <meta name="referrer">, or the element's own attribute
+  // (a policy sent as a response header cannot be read from here)
+  function noReferrer(urls) {
+    const own = new Map([...document.querySelectorAll('[referrerpolicy]')].map((e) => [e.currentSrc || e.src || e.href, e.referrerPolicy]));
+    const meta = [...document.querySelectorAll('meta[name="referrer" i]')].pop();
+    return urls.filter((u) => {
+      if (!/^http/.test(u)) return false;
+      const p = (own.get(u) || (meta && meta.content) || '').trim().toLowerCase();
+      return p === 'no-referrer' || p === 'never' || (p === 'same-origin' && !u.startsWith(location.origin + '/'));
+    });
+  }
   const send = (m) => new Promise((res) => { try { chrome.runtime.sendMessage(m, (r) => { void chrome.runtime.lastError; res(r); }); } catch (e) { res(null); } });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const frames = (n) => document.hidden ? sleep(Math.max(16, n * 16)) : new Promise((r) => {
@@ -53,7 +64,7 @@
 
   // ---------------- page engine (Dark Reader dynamic engine, MIT) ----------------
   DarkReader.setFetchMethod(async (url) => {
-    const r = await send({type: 'fetch', url, as: 'bytes'});
+    const r = await send({type: 'fetch', url, as: 'bytes', noReferrer: noReferrer([url])});
     if (!r || !r.ok) throw new Error('Nadir fetch failed ' + url);
     const bin = atob(r.b64 || ''); const u = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
@@ -277,7 +288,7 @@
   const strip = (rec) => { const o = Object.assign({}, rec); delete o.dims; delete o.key; return o; };
   async function classifyRecords(recs) {
     if (!recs.length || !ctxVec || !map) return recs.map(() => null);
-    const res = await send({type: 'imgstats', budget: 6000, dims: recs[0].dims, images: recs.map(strip)});
+    const res = await send({type: 'imgstats', budget: 6000, dims: recs[0].dims, images: recs.map(strip), noReferrer: noReferrer(recs.map((r) => r.src))});
     const items = [], idx = [];
     recs.forEach((rec, i) => {
       const r = Array.isArray(res) ? res[i] : null;
@@ -404,7 +415,7 @@
   async function adaptOne(src) {
     adapted.set(src, 'pending');
     try {
-      const r = await send({type: 'fetch', url: src, as: 'b64'});
+      const r = await send({type: 'fetch', url: src, as: 'b64', noReferrer: noReferrer([src])});
       if (!r || !r.ok || !r.b64) { adapted.set(src, 'fail'); return; }
       const bin = atob(r.b64); const u8 = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
@@ -441,7 +452,7 @@
     if (m) return m;
     spriteModes.set(abs, 'pending');
     const [url, id] = abs.split('#');
-    send({type: 'fetch', url, as: 'text'}).then((r) => {
+    send({type: 'fetch', url, as: 'text', noReferrer: noReferrer([url])}).then((r) => {
       let mode = 'fixed';
       try {
         const doc = r && r.ok && r.text ? new DOMParser().parseFromString(r.text, 'image/svg+xml') : null;
@@ -972,7 +983,7 @@
       if (rules) { this.flipRules(rules); return; }
       // cross-origin stylesheet: fetch its text, flip the queries, put the copy in its place
       if (node.tagName === 'LINK' && node.href) {
-        const r = await send({type: 'fetch', url: node.href, as: 'text'});
+        const r = await send({type: 'fetch', url: node.href, as: 'text', noReferrer: noReferrer([node.href])});
         if (!r || !r.ok || !/prefers-color-scheme/i.test(r.text || '')) return;
         const base = node.href;
         const css = flipMedia(r.text).replace(/url\(\s*(['"]?)(?!data:|https?:|\/\/|#)([^'")]+)\1\s*\)/g, (_, q, u) => { try { return `url("${new URL(u, base).href}")`; } catch (e) { return _; } });
@@ -1056,7 +1067,7 @@
       if (isEngineSheet(sh)) continue;
       try { void sh.cssRules; continue; } catch (e) {}
       if (!sh.href) continue;
-      jobs.push(send({type: 'fetch', url: sh.href, as: 'text'}).then((r) => {
+      jobs.push(send({type: 'fetch', url: sh.href, as: 'text', noReferrer: noReferrer([sh.href])}).then((r) => {
         if (!r || !r.ok) return;
         try { const s = new CSSStyleSheet(); s.replaceSync(r.text.replace(/@import[^;]+;/g, '')); out.push(s); } catch (e) {}
       }));
@@ -1084,7 +1095,7 @@
     );
     let restore = null;
     if (wantShot && curtain) { curtain.style.transition = 'none'; curtain.style.opacity = '0'; await frames(2); restore = () => { if (curtain) { curtain.style.opacity = '1'; curtain.style.transition = ''; } }; }
-    const pr = send({type: 'imgstats', images: page.images, wantShot, dims: {vw: page.vw, vh: page.vh, docH: page.docH}, dpr: devicePixelRatio});
+    const pr = send({type: 'imgstats', images: page.images, noReferrer: noReferrer(page.images.map((im) => im.src)), wantShot, dims: {vw: page.vw, vh: page.vh, docH: page.docH}, dpr: devicePixelRatio});
     if (restore) { setTimeout(restore, 40); }
     const res = await pr;
     if (res && Array.isArray(res)) res.forEach((r, i) => Object.assign(page.images[i], r));

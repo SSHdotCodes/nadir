@@ -83,9 +83,25 @@ async function infer(page) {
   return res;
 }
 
-async function imgstats(images, shot, dims, dpr, budget) {
+// an image's bytes; what its host refuses is asked for again by the background worker, with the page's Referer
+async function fetchImage(src, {page, noReferrer}) {
+  const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 6000);
+  try {
+    const r = await fetch(src, {signal: ac.signal, credentials: 'omit'});
+    let b = null;
+    if (r.ok) b = await r.blob();
+    else if (r.status >= 400 && r.status < 500) {
+      const again = await chrome.runtime.sendMessage({type: 'fetch', url: src, as: 'b64', refused: true, page, noReferrer});
+      if (again && again.ok) b = await (await fetch(`data:${again.type.split(';')[0]};base64,${again.b64}`)).blob();
+    }
+    return b && b.size <= 8e6 ? b : null;
+  } catch (e) { return null; } finally { clearTimeout(t); }
+}
+
+async function imgstats(msg) {
+  const {images, shot, dims, dpr, budget} = msg;
   // analysis is bounded: whatever is not done in time is sent without pixel stats (the model handles that)
-  const work = __nadirImageStats(images, {shot, dpr: dpr || 1, elemThumbSize: 64, bigThumbSize: 0, concurrency: 10});
+  const work = __nadirImageStats(images, {shot, dpr: dpr || 1, elemThumbSize: 64, bigThumbSize: 0, concurrency: 10, fetchImage: (src) => fetchImage(src, msg)});
   const res = await Promise.race([work, new Promise((r) => setTimeout(() => r(null), budget || 750))]) || images.map((o) => ({stats: o.stats || null, thumb: o.thumb || null, thumb64: o.thumb64 || null, ctx64: o.ctx64 || null, hasCtxPatch: o.hasCtxPatch || 0}));
   images.forEach((o, i) => { Object.assign(o, res[i]); o.f = dims ? __nadirImageFeatures(o, dims.vw, dims.vh, dims.docH) : null; });
   let ctxSent = 0;
@@ -101,7 +117,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     if (msg.type === 'infer') return await infer(msg.page);
     if (msg.type === 'classify') return await classify(msg.items, msg.ctx);
-    if (msg.type === 'imgstats') return await imgstats(msg.images, msg.shot, msg.dims, msg.dpr, msg.budget);
+    if (msg.type === 'imgstats') return await imgstats(msg);
     if (msg.type === 'stats') return stats;
     return null;
   })().then(reply, (e) => reply({error: String(e && e.message || e)}));
