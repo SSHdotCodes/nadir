@@ -16,12 +16,19 @@ async function syncMainWorld() {
   const s = await getSettings();
   try { await chrome.scripting.unregisterContentScripts({ids: [MAIN_WORLD_ID]}); } catch (e) {}
   if (!s.enabled) return;
+  // one host that is not valid in a match pattern (older versions could store an empty one) rejects the whole call
   const exclude = [];
-  for (const h of s.disabledHosts) exclude.push(`*://${h}/*`);
-  await chrome.scripting.registerContentScripts([{
-    id: MAIN_WORLD_ID, js: ['lib/dr-proxy.js', 'mainworld.js'], matches: ['<all_urls>'], excludeMatches: exclude,
+  for (const h of s.disabledHosts) if (/^(\[[\da-f:.]+\]|[^\s*:/]+)$/i.test(h)) exclude.push(`*://${h}/*`);
+  const script = {
+    id: MAIN_WORLD_ID, js: ['lib/dr-proxy.js', 'mainworld.js'], matches: ['<all_urls>'],
     runAt: 'document_start', allFrames: true, world: 'MAIN', persistAcrossSessions: true,
-  }]);
+  };
+  try {
+    await chrome.scripting.registerContentScripts([Object.assign({excludeMatches: exclude}, script)]);
+  } catch (e) {
+    // still refused: register it everywhere, the content script turns the patch off on the disabled sites
+    await chrome.scripting.registerContentScripts([script]);
+  }
 }
 chrome.runtime.onInstalled.addListener(syncMainWorld);
 
