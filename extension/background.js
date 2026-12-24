@@ -83,11 +83,18 @@ function b64(buf) {
   for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
   return btoa(s);
 }
-async function proxyFetch(url, as) {
+// msg: {url, as, noReferrer: URLs the page keeps its address from, refused: the host already refused it once}
+async function proxyFetch(msg, page) {
+  const {url, as} = msg;
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), 12000);
+  const get = (cache) => fetch(url, {credentials: 'omit', signal: ac.signal, cache});
   try {
-    const r = await fetch(url, {credentials: 'omit', signal: ac.signal, cache: 'force-cache'});
+    let r = msg.refused ? null : await get('force-cache');
+    if ((!r || (r.status >= 400 && r.status < 500)) && !(msg.noReferrer || []).includes(url)) {
+      r = await withReferer(url, page, () => get('reload')) || r;
+    }
+    if (!r) return {ok: false, status: 0};
     const type = r.headers.get('content-type') || '';
     if (as === 'text') return {ok: r.ok, status: r.status, type, text: await r.text()};
     const buf = await r.arrayBuffer();
@@ -98,36 +105,29 @@ async function proxyFetch(url, as) {
   } finally { clearTimeout(t); }
 }
 
-// Some sites serve their images and stylesheets only to their own pages (hotlink protection on the Referer). The
-// extension's own fetch of something a page already loaded carries that page's origin as the Referer, as the page's
-// request did. Session rules scoped to this extension's requests, never the page's.
-const refRules = new Map(); // request host -> {id, origin}
+// Some sites serve their images and stylesheets only to their own pages (hotlink protection on the Referer). When a
+// host refuses the extension's own fetch of something a page already loaded (403, 404, 418...), it is asked once more
+// with that page's origin as the Referer, as in the page's request. The session rule covers this one address, only in
+// this extension's requests, and is removed right after.
 let refNext = 1;
 const refReady = chrome.declarativeNetRequest.getSessionRules()
   .then((rs) => rs.length && chrome.declarativeNetRequest.updateSessionRules({removeRuleIds: rs.map((r) => r.id)})).catch(() => {});
-async function refererFor(urls, pageUrl) {
-  let origin;
-  try { origin = new URL(pageUrl).origin; } catch (e) { return; }
-  if (!/^https?:/.test(origin)) return;
+async function withReferer(url, page, get) {
+  let origin, address;
+  try { origin = new URL(page).origin; address = new URL(url).href.split('#')[0]; } catch (e) { return null; }
+  if (!/^https?:/.test(origin) || !/^https?:/.test(address)) return null;
   await refReady;
-  if (refRules.size > 2000) {
-    const ids = [...refRules.values()].map((r) => r.id);
-    refRules.clear();
-    await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds: ids}).catch(() => {});
+  const id = refNext++;
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({addRules: [{id, priority: 1,
+      action: {type: 'modifyHeaders', requestHeaders: [{header: 'referer', operation: 'set', value: origin + '/'}]},
+      condition: {urlFilter: '|' + address, initiatorDomains: [chrome.runtime.id], tabIds: [chrome.tabs.TAB_ID_NONE], resourceTypes: ['xmlhttprequest', 'other']}}]});
+    return await get();
+  } catch (e) {
+    return null;
+  } finally {
+    chrome.declarativeNetRequest.updateSessionRules({removeRuleIds: [id]}).catch(() => {});
   }
-  const add = [], remove = [];
-  for (const u of urls) {
-    let host;
-    try { const x = new URL(u); if (!/^https?:$/.test(x.protocol)) continue; host = x.hostname; } catch (e) { continue; }
-    const cur = refRules.get(host);
-    if (cur && cur.origin === origin) continue;
-    const id = cur ? cur.id : refNext++;
-    if (cur) remove.push(id);
-    refRules.set(host, {id, origin});
-    add.push({id, priority: 1, action: {type: 'modifyHeaders', requestHeaders: [{header: 'referer', operation: 'set', value: origin + '/'}]},
-      condition: {requestDomains: [host], initiatorDomains: [chrome.runtime.id], tabIds: [chrome.tabs.TAB_ID_NONE], resourceTypes: ['xmlhttprequest', 'other']}});
-  }
-  if (add.length) await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds: remove, addRules: add}).catch(() => {});
 }
 const pageOf = (sender) => sender.url || (sender.tab && sender.tab.url) || '';
 
@@ -136,16 +136,17 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.target === 'offscreen') return false;
   (async () => {
     switch (msg.type) {
-      case 'fetch': await refererFor([msg.url], pageOf(sender)); return proxyFetch(msg.url, msg.as);
+      // (the offscreen document asks on behalf of a page and names it)
+      case 'fetch': return proxyFetch(msg, msg.page || pageOf(sender));
       case 'infer': return toOffscreen({type: 'infer', page: msg.page});
       case 'classify': return toOffscreen({type: 'classify', items: msg.items, ctx: msg.ctx});
       case 'imgstats': {
-        await refererFor((msg.images || []).map((o) => o.src), pageOf(sender));
         let shot = null;
         if (msg.wantShot && sender.tab && sender.tab.active) {
           try { shot = await chrome.tabs.captureVisibleTab(sender.tab.windowId, {format: 'png'}); } catch (e) { shot = null; }
         }
-        return toOffscreen({type: 'imgstats', images: msg.images, shot, dims: msg.dims, dpr: msg.dpr, budget: msg.budget});
+        return toOffscreen({type: 'imgstats', images: msg.images, shot, dims: msg.dims, dpr: msg.dpr, budget: msg.budget,
+          noReferrer: msg.noReferrer, page: pageOf(sender)});
       }
       case 'settings': return getSettings();
       case 'status': {
