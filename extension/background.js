@@ -84,11 +84,12 @@ function b64(buf) {
   return btoa(s);
 }
 // msg: {url, as, noReferrer: URLs the page keeps its address from, refused: the host already refused it once}
-async function proxyFetch(msg, page) {
+async function proxyFetch(msg, page, incognito) {
   const {url, as} = msg;
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), 12000);
-  const get = (cache) => fetch(url, {credentials: 'omit', signal: ac.signal, cache});
+  // what an incognito tab shows stays out of the disk cache
+  const get = (cache) => fetch(url, {credentials: 'omit', signal: ac.signal, cache: incognito ? 'no-store' : cache});
   try {
     let r = msg.refused ? null : await get('force-cache');
     if ((!r || (r.status >= 400 && r.status < 500)) && !(msg.noReferrer || []).includes(url)) {
@@ -130,6 +131,7 @@ async function withReferer(url, page, get) {
   }
 }
 const pageOf = (sender) => sender.url || (sender.tab && sender.tab.url) || '';
+const isIncognito = (sender) => !!(sender.tab && sender.tab.incognito);
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg && msg.target !== 'offscreen') checkForUpdate();
@@ -137,7 +139,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     switch (msg.type) {
       // (the offscreen document asks on behalf of a page and names it)
-      case 'fetch': return proxyFetch(msg, msg.page || pageOf(sender));
+      case 'fetch': return proxyFetch(msg, msg.page || pageOf(sender), msg.incognito || isIncognito(sender));
       case 'infer': return toOffscreen({type: 'infer', page: msg.page});
       case 'classify': return toOffscreen({type: 'classify', items: msg.items, ctx: msg.ctx});
       case 'imgstats': {
@@ -146,7 +148,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           try { shot = await chrome.tabs.captureVisibleTab(sender.tab.windowId, {format: 'png'}); } catch (e) { shot = null; }
         }
         return toOffscreen({type: 'imgstats', images: msg.images, shot, dims: msg.dims, dpr: msg.dpr, budget: msg.budget,
-          noReferrer: msg.noReferrer, page: pageOf(sender)});
+          noReferrer: msg.noReferrer, page: pageOf(sender), incognito: isIncognito(sender)});
       }
       case 'settings': return getSettings();
       case 'status': {

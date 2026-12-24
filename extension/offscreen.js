@@ -84,14 +84,14 @@ async function infer(page) {
 }
 
 // an image's bytes; what its host refuses is asked for again by the background worker, with the page's Referer
-async function fetchImage(src, {page, noReferrer}) {
+async function fetchImage(src, {page, incognito, noReferrer}) {
   const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 6000);
   try {
-    const r = await fetch(src, {signal: ac.signal, credentials: 'omit'});
+    const r = await fetch(src, {signal: ac.signal, credentials: 'omit', cache: incognito ? 'no-store' : 'default'});
     let b = null;
     if (r.ok) b = await r.blob();
     else if (r.status >= 400 && r.status < 500) {
-      const again = await chrome.runtime.sendMessage({type: 'fetch', url: src, as: 'b64', refused: true, page, noReferrer});
+      const again = await chrome.runtime.sendMessage({type: 'fetch', url: src, as: 'b64', refused: true, page, incognito, noReferrer});
       if (again && again.ok) b = await (await fetch(`data:${again.type.split(';')[0]};base64,${again.b64}`)).blob();
     }
     return b && b.size <= 8e6 ? b : null;
