@@ -135,6 +135,7 @@ palette; ads that remain are treated as images and never recoloured.
 
 - The page is analysed and the model runs inside your browser. Nothing about the pages you visit is sent anywhere.
 - Nadir caches the palette it designed for each site in the extension's local storage, so revisits are instant.
+  Nothing from an incognito window is stored, so the per-site switches in the popup are off there.
 - `<all_urls>` host access lets Nadir:
   - restyle any site;
   - read cross-origin stylesheets and images that the page itself already loads, from the extension's own

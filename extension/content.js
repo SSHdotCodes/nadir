@@ -1153,7 +1153,7 @@
 
   async function saveSite(entry) {
     site = entry;
-    if (!isTop) return;
+    if (!isTop || chrome.extension.inIncognitoContext) return; // nothing about an incognito visit is stored
     // per-session blob: URLs and long inline images are used on this page but not stored
     const stored = entry.treat ? Object.assign({}, entry, {treat: Object.fromEntries(Object.entries(entry.treat).filter(([k]) => keepable(k)))}) : entry;
     await chrome.storage.local.set({[SITE_KEY]: stored});

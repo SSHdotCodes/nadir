@@ -28,7 +28,9 @@ const LABEL = {
   $('dim').checked = s.dimImages;
   $('curtain').checked = s.curtain;
   $('all').checked = s.enabled;
-  $('site').disabled = $('force').disabled = $('re').disabled = !host;
+  $('re').disabled = !host;
+  $('site').disabled = $('force').disabled = !host || tab.incognito; // these would store the site's name
+  if (host && tab.incognito) $('sub').textContent += ' · Site settings are not saved in incognito';
   const save = async (mut, reload) => {
     mut(s);
     await chrome.storage.local.set({settings: s});
