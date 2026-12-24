@@ -39,7 +39,7 @@
     if (!isTop || curtain) return;
     const host = document.createElement('nadir-curtain');
     const sh = host.attachShadow({mode: 'closed'});
-    sh.innerHTML = '<style>:host{all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:#121316;transition:opacity .18s ease;opacity:1}</style>';
+    sh.innerHTML = '<style media="screen">:host{all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:#121316;transition:opacity .18s ease;opacity:1}</style>';
     (document.documentElement || document).appendChild(host);
     curtain = host;
     curtainTimer = setTimeout(hideCurtain, 2600); // never hide a page for long
@@ -88,6 +88,7 @@
   function applyImages() {
     if (!imgStyle) {
       imgStyle = document.createElement('style');
+      imgStyle.media = 'screen'; // never on paper
       imgStyle.className = 'nadir-images stylus'; // 'stylus' makes the engine leave these rules alone (it would darken the plate)
       imgStyle.textContent = Object.entries(NadirImageCSS).filter(([k]) => k !== 'dim' || settings.dimImages)
         .map(([k, v]) => `img[data-nadir-t="${k}"],svg[data-nadir-t="${k}"],image[data-nadir-t="${k}"],video[data-nadir-t="${k}"]{${v}}`).join('\n');
@@ -412,6 +413,7 @@
       const id = String(++adaptN);
       if (!adaptStyle) {
         adaptStyle = document.createElement('style');
+        adaptStyle.media = 'screen';
         adaptStyle.className = 'nadir-adapt stylus';
         (document.head || document.documentElement).appendChild(adaptStyle);
       }
@@ -686,6 +688,7 @@
     if (!iconRules.size) return;
     if (!iconStyle) {
       iconStyle = document.createElement('style');
+      iconStyle.media = 'screen';
       iconStyle.className = 'nadir-icons stylus'; // the engine leaves 'stylus' sheets alone
       (document.head || document.documentElement).appendChild(iconStyle);
     }
@@ -887,6 +890,7 @@
   function ensureImgStyle() {
     if (imgStyle) return;
     imgStyle = document.createElement('style');
+    imgStyle.media = 'screen';
     imgStyle.className = 'nadir-images stylus';
     imgStyle.textContent = Object.entries(NadirImageCSS).filter(([k]) => k !== 'dim' || settings.dimImages)
       .map(([k, v]) => `img[data-nadir-t="${k}"],svg[data-nadir-t="${k}"],image[data-nadir-t="${k}"],video[data-nadir-t="${k}"]{${v}}`).join('\n');
@@ -943,7 +947,8 @@
 
   // ---------------- site's own dark theme ----------------
   const DARK_Q = /\(\s*prefers-color-scheme\s*:\s*dark\s*\)/gi, LIGHT_Q = /\(\s*prefers-color-scheme\s*:\s*light\s*\)/gi;
-  const flipMedia = (t) => t.replace(DARK_Q, '(min-width: 0px)').replace(LIGHT_Q, '(max-width: -1px)');
+  // overflow-block is "scroll" on a screen and "paged" on paper: a page prints with its light rules
+  const flipMedia = (t) => t.replace(DARK_Q, '(overflow-block: scroll)').replace(LIGHT_Q, '(overflow-block: paged)');
   const native = {
     on: false, undo: [], observer: null,
     flipRules(rules) {
@@ -995,9 +1000,11 @@
       const cs = getComputedStyle(document.documentElement).colorScheme || '';
       const meta = document.querySelector('meta[name="color-scheme"]');
       if (/dark/.test(cs) || (meta && /dark/.test(meta.content))) {
-        const old = document.documentElement.style.getPropertyValue('color-scheme');
-        document.documentElement.style.setProperty('color-scheme', 'dark', 'important');
-        this.undo.push(() => document.documentElement.style.setProperty('color-scheme', old));
+        const st = document.createElement('style');
+        st.media = 'screen'; // on <html> itself it would also give a printed page a black canvas
+        st.className = 'nadir-native'; st.textContent = ':root:root:root{color-scheme:dark !important}';
+        (document.head || document.documentElement).appendChild(st);
+        this.undo.push(() => st.remove());
       }
       this.observer = new MutationObserver((muts) => {
         for (const m of muts) for (const n of m.addedNodes) {
