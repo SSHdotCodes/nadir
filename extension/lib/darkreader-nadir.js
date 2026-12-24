@@ -5722,7 +5722,7 @@
               const pageWindow = window.wrappedJSObject ?? window;
               return new pageWindow.CSSStyleSheet();
           }
-        : () => new CSSStyleSheet();
+        : () => new CSSStyleSheet({media: "screen"});
     function isDarkReaderSheet(sheet) {
         let result = drSheetCheckResults.get(sheet);
         if (result != null) {
