@@ -22,6 +22,7 @@
   .sw i::after { content: ""; position: absolute; width: 14px; height: 14px; left: 3px; top: 3px; border-radius: 50%; background: #fff; transition: .15s; }
   .sw input:checked + i { background: var(--accent); }
   .sw input:checked + i::after { transform: translateX(14px); }
+  .sw input:disabled + i, button:disabled { opacity: .45; cursor: default; }
   button { margin: 10px 16px 14px; width: calc(100% - 32px); padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
   button:hover { border-color: var(--accent); }
 </style>

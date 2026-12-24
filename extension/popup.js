@@ -12,7 +12,7 @@ const LABEL = {
 (async () => {
   const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
   let host = '';
-  try { host = new URL(tab.url).hostname; } catch (e) {}
+  try { const u = new URL(tab.url); if (/^https?:$/.test(u.protocol)) host = u.hostname; } catch (e) {} // chrome://newtab has a "host" too
   $('host').textContent = host || 'This page';
   const {settings: s0} = await chrome.storage.local.get('settings');
   const s = Object.assign({}, DEFAULTS, s0 || {});
@@ -23,11 +23,12 @@ const LABEL = {
   if (st && st.mode === 'model') sub += st.cached ? ' · from cache' : (st.infer != null ? ` · ${st.infer} ms` : '');
   if (st && st.error) sub = st.error;
   $('sub').textContent = sub;
-  $('site').checked = s.enabled && !s.disabledHosts.includes(host);
+  $('site').checked = !!host && s.enabled && !s.disabledHosts.includes(host);
   $('force').checked = s.forceModel.includes(host);
   $('dim').checked = s.dimImages;
   $('curtain').checked = s.curtain;
   $('all').checked = s.enabled;
+  $('site').disabled = $('force').disabled = $('re').disabled = !host;
   const save = async (mut, reload) => {
     mut(s);
     await chrome.storage.local.set({settings: s});
